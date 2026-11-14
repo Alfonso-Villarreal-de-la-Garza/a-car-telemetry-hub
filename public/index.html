@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>A-CAR | Encoders y sensores</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, sans-serif;
+      color: #17283d;
+      background: #fff;
+      --muted: #52647a;
+      --border: #d7e1ec;
+      --accent: #08735d;
+      --track: #e6edf4;
+      --plot: #f8fafc;
+      --gap: .65rem;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main {
+      width: min(1480px, 100% - 2rem);
+      margin: auto;
+      padding: .75rem 0;
+      display: grid;
+      gap: var(--gap);
+    }
+    .topbar, .controls, .actions, .card-title, .diagnostics {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: .5rem;
+    }
+    .topbar {
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: .55rem;
+    }
+    .eyebrow {
+      margin: 0 0 .1rem;
+      color: var(--accent);
+      font-size: .7rem;
+      font-weight: 750;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    h1 { margin: 0; font-size: 1.65rem; line-height: 1.15; }
+    h2 { margin: 0; font-size: .96rem; }
+    #status { margin: 0 .35rem 0 0; color: var(--muted); font-size: .82rem; }
+    #status[data-state="live"] { color: var(--accent); }
+    #status[data-state="demo"], #status[data-state="waiting"] { color: #815412; }
+    #status[data-state="error"] { color: #a22222; }
+    button {
+      border: 1px solid var(--border);
+      border-radius: .5rem;
+      background: white;
+      color: inherit;
+      font: inherit;
+      font-size: .83rem;
+      font-weight: 650;
+      padding: .45rem .68rem;
+      cursor: pointer;
+    }
+    #connect { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button:hover:not(:disabled) { filter: brightness(.94); }
+    button:disabled { opacity: .45; cursor: default; }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+    .dashboard, .vehicle, .wheel-grid { display: grid; gap: var(--gap); min-height: 0; }
+    .vehicle { grid-template-rows: auto minmax(0, 1fr) auto; }
+    .wheel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    article {
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: .7rem;
+      padding: .55rem .7rem;
+    }
+    .wheel-grid article {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto auto 1fr auto;
+      column-gap: .45rem;
+    }
+    .card-title { gap: .35rem; }
+    .card-title h2 { font-size: .82rem; }
+    .badge {
+      background: #e6f5ef;
+      color: var(--accent);
+      font-weight: 750;
+      border-radius: .3rem;
+      padding: .15rem .35rem;
+      font-size: .74rem;
+    }
+    .pins { color: var(--muted); font-size: .7rem; margin: .12rem 0 .3rem; }
+    dl, dd { margin: 0; }
+    dt { color: var(--muted); font-size: .7rem; }
+    dd { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .measurements { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; align-content: center; }
+    .measurements dd { font-size: clamp(1.08rem, 1.5vw, 1.5rem); font-weight: 730; line-height: 1.1; }
+    .diagnostics {
+      grid-column: 1 / -1;
+      align-items: start;
+      gap: .2rem .65rem;
+      border-top: 1px solid var(--border);
+      margin-top: .3rem;
+      padding-top: .22rem;
+      font-size: .74rem;
+    }
+    .speed {
+      grid-column: 2;
+      grid-row: 1 / 4;
+      display: grid;
+      grid-template-rows: 1fr auto;
+      justify-items: center;
+      align-items: end;
+      gap: .18rem;
+      padding-left: .35rem;
+    }
+    .speed-caption { grid-row: 2; color: var(--accent); font-size: .74rem; }
+    .speed-caption span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .speed progress {
+      grid-row: 1;
+      appearance: none;
+      writing-mode: vertical-lr;
+      direction: rtl;
+      width: .85rem;
+      height: clamp(2rem, 8vh, 4.75rem);
+      border: 0;
+      border-radius: .25rem;
+      overflow: hidden;
+      background: var(--track);
+      accent-color: var(--accent);
+    }
+    .speed progress::-webkit-progress-bar { background: var(--track); }
+    .speed progress::-webkit-progress-value { background: var(--accent); }
+    .speed progress::-moz-progress-bar { background: var(--accent); }
+
+    .ultrasonic { display: flex; align-items: center; gap: .7rem; }
+    .ultrasonic svg { width: 4.6rem; height: 2.5rem; flex: 0 0 auto; }
+    #ultrasonic-cone { opacity: .45; }
+    #ultrasonic-cone.has-echo { opacity: 1; }
+    #ultrasonic-distance { color: var(--accent); font-size: 1.25rem; font-weight: 750; }
+
+    .imu { display: grid; grid-template-columns: minmax(7rem, 1fr) minmax(5rem, 1fr); gap: .25rem .6rem; }
+    .imu h2, .sensor-status { grid-column: 1 / -1; }
+    .imu-scene {
+      position: relative;
+      width: min(100%, 12rem);
+      height: clamp(5rem, 13vh, 8.3rem);
+      justify-self: center;
+    }
+    .imu-compass, #sensor-car { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #sensor-car {
+      transform: rotate(var(--heading-error, 0deg));
+      transform-origin: center;
+    }
+    #sensor-car[hidden] { display: none; }
+    .sensor-readings { display: flex; flex-wrap: wrap; gap: .35rem .7rem; align-items: center; }
+    .sensor-readings dd { color: var(--accent); font-size: 1rem; font-weight: 750; }
+    .sensor-status, .note { margin: 0; color: var(--muted); font-size: .72rem; }
+
+    .lidar { display: flex; flex-direction: column; gap: .45rem; min-height: 0; }
+    .lidar-stack {
+      display: grid;
+      grid-template-rows: repeat(2, minmax(0, 1fr));
+      gap: var(--gap);
+      min-height: 0;
+    }
+    .lidar-view {
+      flex: 1;
+      min-height: 12rem;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--border);
+      border-radius: .5rem;
+      background-color: var(--plot);
+      background-image: linear-gradient(var(--border) 1px, transparent 1px),
+                        linear-gradient(90deg, var(--border) 1px, transparent 1px);
+      background-size: 24px 24px;
+      background-position: center;
+    }
+    .lidar-empty {
+      margin: 0;
+      padding: .35rem .6rem;
+      background: var(--plot);
+      color: var(--muted);
+      font-size: .85rem;
+      text-align: center;
+    }
+    @media (min-width: 850px) and (min-height: 550px) {
+      main { height: 100dvh; grid-template-rows: auto minmax(0, 1fr) auto; }
+      .dashboard { grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); }
+      .lidar-view { min-height: 0; }
+    }
+    @media (max-width: 460px) {
+      main { width: calc(100% - 1rem); }
+      .wheel-grid article { padding: .4rem; }
+      .wheel-grid h2 { font-size: .72rem; }
+    }
+  </style>
+  <style>
+    [hidden] { display: none !important; }
+    .view-tabs { display: flex; gap: .3rem; }
+    .view-tabs [aria-selected="true"] { color: var(--accent); background: #e6f5ef; border-color: #86bdad; }
+    #pid-view { min-height: 0; }
+  </style>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">A-CAR · Banco de pruebas</p>
+        <h1>Monitor del carrito</h1>
+      </div>
+      <div class="controls" aria-label="Conexión de datos">
+        <p id="status" role="status">Desconectado</p>
+        <div class="actions">
+          <button id="connect" type="button">Conectar NUCLEO</button>
+          <button id="disconnect" type="button" disabled>Desconectar</button>
+          <button id="demo" type="button">Demostración</button>
+        </div>
+      </div>
+      <nav class="view-tabs" role="tablist" aria-label="Apartados del hub">
+        <button id="telemetry-tab" type="button" role="tab" aria-selected="true" aria-controls="telemetry-view">Telemetría</button>
+        <button id="pid-tab" type="button" role="tab" aria-selected="false" aria-controls="pid-view">PID</button>
+      </nav>
+    </header>
+
+    <div class="dashboard" id="telemetry-view" role="tabpanel" aria-labelledby="telemetry-tab">
+      <section class="vehicle" aria-label="Lecturas del carrito">
+        <article class="ultrasonic" aria-labelledby="ultrasonic-title">
+          <svg viewBox="0 0 96 54" aria-hidden="true">
+            <rect x="3" y="19" width="90" height="31" rx="6" fill="#e6f5ef" stroke="#08735d" stroke-width="2"/>
+            <circle cx="26" cy="34.5" r="10" fill="#f8fafc" stroke="#52647a" stroke-width="2"/>
+            <circle cx="70" cy="34.5" r="10" fill="#f8fafc" stroke="#52647a" stroke-width="2"/>
+            <path id="ultrasonic-cone" d="M24 13q24-14 48 0M34 17q14-8 28 0"
+                  fill="none" stroke="#08735d" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <div>
+            <h2 id="ultrasonic-title">Ultrasónico frontal</h2>
+            <dl>
+              <div><dt>Distancia al frente</dt><dd id="ultrasonic-distance">—</dd></div>
+            </dl>
+          </div>
+        </article>
+
+        <section class="wheel-grid" aria-label="Lecturas por rueda">
+          <article aria-labelledby="lf-title">
+            <div class="card-title"><span class="badge">LF</span><h2 id="lf-title">Delantera izquierda</h2></div>
+            <p class="pins">TIM8 · A PC6 · B PC7</p>
+            <dl class="measurements">
+              <div><dt>Vueltas</dt><dd id="lf-turns">—</dd></div>
+              <div><dt>RPM</dt><dd id="lf-rpm">—</dd></div>
+            </dl>
+            <div class="speed">
+              <div class="speed-caption"><span id="lf-speed-label">Velocidad relativa</span><strong id="lf-percent">—</strong></div>
+              <progress id="lf-speed" max="100" value="0" aria-labelledby="lf-title lf-speed-label"></progress>
+            </div>
+            <dl class="diagnostics">
+              <div><dt>Cuentas</dt><dd id="lf-counts">—</dd></div>
+              <div><dt>Canales A/B</dt><dd id="lf-ab">—</dd></div>
+              <div><dt>Errores</dt><dd id="lf-errors">—</dd></div>
+            </dl>
+          </article>
+    
+          <article aria-labelledby="rf-title">
+            <div class="card-title"><span class="badge">RF</span><h2 id="rf-title">Delantera derecha</h2></div>
+            <p class="pins">TIM3 · A PB4 · B PB5</p>
+            <dl class="measurements">
+              <div><dt>Vueltas</dt><dd id="rf-turns">—</dd></div>
+              <div><dt>RPM</dt><dd id="rf-rpm">—</dd></div>
+            </dl>
+            <div class="speed">
+              <div class="speed-caption"><span id="rf-speed-label">Velocidad relativa</span><strong id="rf-percent">—</strong></div>
+              <progress id="rf-speed" max="100" value="0" aria-labelledby="rf-title rf-speed-label"></progress>
+            </div>
+            <dl class="diagnostics">
+              <div><dt>Cuentas</dt><dd id="rf-counts">—</dd></div>
+              <div><dt>Canales A/B</dt><dd id="rf-ab">—</dd></div>
+              <div><dt>Errores</dt><dd id="rf-errors">—</dd></div>
+            </dl>
+          </article>
+    
+          <article aria-labelledby="lb-title">
+            <div class="card-title"><span class="badge">LB</span><h2 id="lb-title">Trasera izquierda</h2></div>
+            <p class="pins">TIM4 · A PD12 · B PD13</p>
+            <dl class="measurements">
+              <div><dt>Vueltas</dt><dd id="lb-turns">—</dd></div>
+              <div><dt>RPM</dt><dd id="lb-rpm">—</dd></div>
+            </dl>
+            <div class="speed">
+              <div class="speed-caption"><span id="lb-speed-label">Velocidad relativa</span><strong id="lb-percent">—</strong></div>
+              <progress id="lb-speed" max="100" value="0" aria-labelledby="lb-title lb-speed-label"></progress>
+            </div>
+            <dl class="diagnostics">
+              <div><dt>Cuentas</dt><dd id="lb-counts">—</dd></div>
+              <div><dt>Canales A/B</dt><dd id="lb-ab">—</dd></div>
+              <div><dt>Errores</dt><dd id="lb-errors">—</dd></div>
+            </dl>
+          </article>
+    
+          <article aria-labelledby="rb-title">
+            <div class="card-title"><span class="badge">RB</span><h2 id="rb-title">Trasera derecha</h2></div>
+            <p class="pins">LPTIM2 · A PB10 · B PD11</p>
+            <dl class="measurements">
+              <div><dt>Vueltas</dt><dd id="rb-turns">—</dd></div>
+              <div><dt>RPM</dt><dd id="rb-rpm">—</dd></div>
+            </dl>
+            <div class="speed">
+              <div class="speed-caption"><span id="rb-speed-label">Velocidad relativa</span><strong id="rb-percent">—</strong></div>
+              <progress id="rb-speed" max="100" value="0" aria-labelledby="rb-title rb-speed-label"></progress>
+            </div>
+            <dl class="diagnostics">
+              <div><dt>Cuentas</dt><dd id="rb-counts">—</dd></div>
+              <div><dt>Canales A/B</dt><dd id="rb-ab">—</dd></div>
+              <div><dt>Errores</dt><dd id="rb-errors">—</dd></div>
+            </dl>
+          </article>
+        </section>
+
+        <article class="imu" aria-labelledby="imu-title">
+          <h2 id="imu-title">Giro horizontal de la IMU</h2>
+          <div class="imu-scene">
+            <svg class="imu-compass" viewBox="0 0 192 120" aria-hidden="true">
+              <circle cx="96" cy="60" r="44" fill="#f8fafc" stroke="#d7e1ec"/>
+              <path d="M52 60h88M96 16v88" fill="none" stroke="#9badbf" stroke-dasharray="3 3"/>
+              <path d="M96 13v10" fill="none" stroke="#146452" stroke-width="2"/>
+              <g fill="#52647a" font-size="9" text-anchor="middle">
+                <text x="96" y="9" fill="#146452" font-weight="700">0° objetivo</text>
+                <text x="38" y="63">−90°</text>
+                <text x="96" y="116">180°</text>
+                <text x="154" y="63">+90°</text>
+              </g>
+            </svg>
+            <svg id="sensor-car" viewBox="0 0 192 120" aria-hidden="true" hidden>
+              <path d="M96 25 105 43H99V61H93V43H87Z" fill="#146452"/>
+              <circle cx="96" cy="60" r="4" fill="#146452"/>
+            </svg>
+          </div>
+          <dl class="sensor-readings">
+            <div><dt>Desvío del objetivo</dt><dd id="imu-heading-error">—</dd></div>
+            <div><dt>Sentido</dt><dd id="imu-direction">—</dd></div>
+          </dl>
+          <p class="sensor-status" id="sensor-status" role="status">En espera de datos de sensores</p>
+        </article>
+      </section>
+
+      <section class="lidar-stack" aria-label="Vistas del LiDAR">
+        <article class="lidar" aria-labelledby="lidar-map-title">
+          <h2 id="lidar-map-title">Mapa del LiDAR</h2>
+          <div class="lidar-view" id="lidar-map-view">
+            <p class="lidar-empty">En espera de datos del LiDAR</p>
+          </div>
+        </article>
+        <article class="lidar" aria-labelledby="lidar-live-title">
+          <h2 id="lidar-live-title">Lectura del LiDAR en vivo</h2>
+          <div class="lidar-view" id="lidar-live-view">
+            <p class="lidar-empty">En espera de datos del LiDAR</p>
+          </div>
+        </article>
+      </section>
+    </div>
+    <section id="pid-view" role="tabpanel" aria-labelledby="pid-tab" hidden></section>
+    <p class="note">330 RPM equivalen al 100 % de la barra. La posición parte de cero al arrancar la tarjeta. El signo indica el sentido de giro. Conversión de banco de 1132.1 cuentas por vuelta del eje de salida.</p>
+  </main>
+</body>
+</html>

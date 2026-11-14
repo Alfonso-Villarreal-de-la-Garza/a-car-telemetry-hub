@@ -1,0 +1,14 @@
+{
+  "name": "a-car-telemetry-hub",
+  "account_id": "626aff1a1cce024e29971fa2624a9ce2",
+  "compatibility_date": "2026-11-13",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "hub.kimi3d.com", "custom_domain": true }
+  ]
+}
