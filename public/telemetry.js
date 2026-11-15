@@ -2,11 +2,11 @@ export const channels = ["lf", "rf", "lb", "rb"];
 export const countsPerTurn = 1132.1;
 
 export function parsePidFrame(line) {
-  const match = /^pid t=(\d+) ref_milli=(-?\d+(?:,-?\d+){3}) ramp_milli=(-?\d+(?:,-?\d+){3}) kp_bits=(\d+(?:,\d+){3}) ki_bits=(\d+(?:,\d+){3}) kd_bits=(\d+(?:,\d+){3})$/.exec(line.trim());
+  const match = /^pid t=(\d+) ref_milli=(-?\d+(?:,-?\d+){3}) ramp_milli=(-?\d+(?:,-?\d+){3}) kp_bits=(\d+(?:,\d+){3}) ki_bits=(\d+(?:,\d+){3}) kd_bits=(\d+(?:,\d+){3})(?: groups=(\d+(?:,\d+){3}) feedback_milli=(-?\d+(?:,-?\d+){3}) feedback_valid=(\d+))?$/.exec(line.trim());
   if (!match) return null;
   const time = Number(match[1]);
   if (!Number.isInteger(time) || time > 0xffffffff) return null;
-  const [reference, ramped, kp, ki, kd] = match.slice(2).map(group => group.split(",").map(Number));
+  const [reference, ramped, kp, ki, kd] = match.slice(2, 7).map(group => group.split(",").map(Number));
   const signed = value => Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
   const unsigned = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
   if (!reference.every(signed) || !ramped.every(signed) ||
@@ -18,10 +18,29 @@ export function parsePidFrame(line) {
   };
   const gains = [kp, ki, kd].map(group => group.map(decode));
   if (!gains.every(group => group.every(value => Number.isFinite(value) && value >= 0))) return null;
-  return { time, readings: Object.fromEntries(channels.map((channel, index) => [
+  const frame = { time, readings: Object.fromEntries(channels.map((channel, index) => [
     channel, { reference: reference[index] / 1000, ramped: ramped[index] / 1000,
       kp: gains[0][index], ki: gains[1][index], kd: gains[2][index] },
   ])) };
+  if (match[7] !== undefined) {
+    const groups = match[7].split(",").map(Number);
+    const feedback = match[8].split(",").map(Number);
+    const valid = Number(match[9]);
+    const rearValidity = valid & 12;
+    if (!groups.every((group, index) => group === [0, 1, 2, 2][index]) ||
+        ![reference, ramped, kp, ki, kd].every(values => values[2] === values[3]) ||
+        !feedback.every(signed) || feedback[2] !== feedback[3] ||
+        !unsigned(valid) || valid > 15 || (rearValidity !== 0 && rearValidity !== 12)) return null;
+    frame.groups = groups;
+    for (const [index, channel] of channels.entries()) {
+      const feedbackValid = (valid & (1 << index)) !== 0;
+      Object.assign(frame.readings[channel], {
+        feedback: feedbackValid ? feedback[index] / 1000 : null,
+        feedbackValid,
+      });
+    }
+  }
+  return frame;
 }
 
 export function parseControlFrame(line) {

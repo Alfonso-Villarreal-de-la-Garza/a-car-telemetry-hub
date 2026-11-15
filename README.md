@@ -17,6 +17,13 @@ La navegación entre apartados conserva la conexión USB. La demostración
 está identificada como datos simulados. Las lecturas que faltan o vencen
 se muestran con un guion.
 
+El firmware `drv8871-rear-pair` informa tres lazos: LF, RF y Traseros
+(LB+RB). El PID trasero usa el promedio explícito de las dos velocidades;
+Telemetría conserva las cuatro ruedas por separado. La ganancia y la
+salida traseras corresponden a un solo driver compartido. Puede revisarse
+la vista con datos simulados abriendo `/?demo=rear-pair#pid` y pulsando
+Demostración. Este modo no envía comandos a la tarjeta.
+
 ## Firmware
 
 El firmware está en

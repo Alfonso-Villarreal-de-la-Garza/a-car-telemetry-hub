@@ -16,6 +16,7 @@ const styles = `
   .pid-table tbody th { color:var(--accent,#08735d); }
   .pid-table [data-valid="false"] td { color:var(--muted,#52647a); }
   .pid-table [data-selected="true"] { background:#f1f9f6; }
+  .pid-table [hidden], .pid-wheel-select [hidden] { display:none; }
   .pid-unit { display:block; font-size:.67rem; font-weight:400; margin-top:.1rem; }
   .pid-chart { min-height:0; display:grid; grid-template-rows:auto minmax(160px,1fr); gap:.45rem; border:1px solid var(--border,#d7e1ec); border-radius:.7rem; padding:.65rem; }
   .pid-chart-toolbar,.pid-wheel-select,.pid-legend { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .65rem; }
@@ -44,6 +45,10 @@ let selectedButtons = [];
 let tableRows = {};
 let chartHistory = [];
 let pendingDraw = false;
+let rearGrouped = false;
+
+const wheelExplanation = "Error = referencia − medición. Ganancias expresadas para una salida de duty entre 0 y 1.";
+const groupExplanation = "Tres lazos PID. El error de Traseros usa el promedio de LB y RB. Los cuatro encoders individuales siguen en Telemetría.";
 
 function numeric(value) {
   return typeof value === "number" && Number.isFinite(value);
@@ -62,6 +67,31 @@ function queueDraw() {
     pendingDraw = false;
     drawChart();
   });
+}
+
+function setRearGroup(grouped) {
+  if (!root || rearGrouped === grouped) return;
+  rearGrouped = grouped;
+  chartHistory = [];
+  tableRows.rb.hidden = grouped;
+  const rearLabel = tableRows.lb.querySelector("th");
+  rearLabel.textContent = grouped ? "Traseros LB + RB" : "LB";
+  rearLabel.title = grouped ? "Promedio de los motores traseros LB y RB" : names.lb;
+  root.querySelector("[data-pid-explanation]").textContent = grouped ? groupExplanation : wheelExplanation;
+  root.querySelector("[data-pid-caption]").textContent = grouped
+    ? "Configuración y mediciones de los tres lazos"
+    : "Configuración y mediciones por rueda";
+  root.querySelector("[data-pid-unit-heading]").textContent = grouped ? "Lazo" : "Rueda";
+  if (grouped && selectedWheel === "rb") selectedWheel = "lb";
+  for (const button of selectedButtons) {
+    const wheel = button.dataset.pidSelect;
+    button.hidden = grouped && wheel === "rb";
+    button.textContent = grouped && wheel === "lb" ? "Traseros" : wheel.toUpperCase();
+    button.setAttribute("aria-label", grouped && wheel === "lb"
+      ? "Graficar promedio de los motores traseros LB y RB" : `Graficar ${names[wheel]}`);
+    button.setAttribute("aria-pressed", String(wheel === selectedWheel));
+  }
+  for (const wheel of wheels) tableRows[wheel].dataset.selected = String(wheel === selectedWheel);
 }
 
 function axisRange(values, includeZero = false) {
@@ -197,15 +227,15 @@ export function mountPidView(container) {
       <div class="pid-heading">
         <div>
           <h2>Control de velocidad PID</h2>
-          <p class="pid-explanation">Error = referencia − medición. Ganancias expresadas para una salida de duty entre 0 y 1.</p>
+          <p class="pid-explanation" data-pid-explanation>${wheelExplanation}</p>
         </div>
         <p data-pid-status>Sin telemetría PID</p>
       </div>
       <div class="pid-table-wrap">
         <table class="pid-table">
-          <caption>Configuración y mediciones por rueda</caption>
+          <caption data-pid-caption>Configuración y mediciones por rueda</caption>
           <thead><tr>
-            <th scope="col">Rueda</th>
+            <th scope="col" data-pid-unit-heading>Rueda</th>
             <th scope="col">Kp</th><th scope="col">Ki</th><th scope="col">Kd</th>
             <th scope="col">Referencia<span class="pid-unit">RPM</span></th>
             <th scope="col">Rampa<span class="pid-unit">RPM</span></th>
@@ -239,6 +269,7 @@ export function mountPidView(container) {
     </div>
   `;
   root = container;
+  rearGrouped = false;
   canvas = container.querySelector("canvas");
   tableRows = Object.fromEntries(wheels.map((wheel) => [
     wheel, container.querySelector(`[data-pid-wheel="${wheel}"]`),
@@ -261,6 +292,7 @@ export function mountPidView(container) {
 
 export function updatePidView(frame, now = performance.now()) {
   if (!root || !frame?.readings || !numeric(now)) return;
+  setRearGroup(Array.isArray(frame.groups) && frame.groups.join(",") === "0,1,2,2");
   const readings = {};
   for (const wheel of wheels) {
     const reading = frame.readings[wheel] ?? {};
@@ -295,6 +327,7 @@ export function updatePidView(frame, now = performance.now()) {
 export function clearPidView() {
   chartHistory = [];
   if (!root) return;
+  setRearGroup(false);
   for (const row of Object.values(tableRows)) {
     row.dataset.valid = "false";
     for (const cell of row.querySelectorAll("[data-pid-field]")) cell.textContent = "—";

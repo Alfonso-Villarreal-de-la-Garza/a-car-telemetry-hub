@@ -26,6 +26,7 @@ const imuDirection = byId("imu-direction");
 const ultrasonic = byId("ultrasonic-distance");
 const sensorStatus = byId("sensor-status");
 const useEsp32 = new URLSearchParams(location.search).get("source") === "esp32";
+const rearPairDemo = new URLSearchParams(location.search).get("demo") === "rear-pair";
 const fullScaleRpm = 330;
 const decimal = new Intl.NumberFormat("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const integer = new Intl.NumberFormat("es-MX");
@@ -133,8 +134,15 @@ function consume(line) {
     if (!lastControl || lastControl.time !== pid.time) return;
     for (const channel of channels) {
       const measured = lastControl.readings[channel];
+      const groupedRear = pid.groups !== undefined && (channel === "lb" || channel === "rb");
+      const measurementValid = groupedRear
+        ? lastControl.readings.lb.rpm !== null && lastControl.readings.rb.rpm !== null
+        : measured.rpm !== null;
+      const reading = pid.readings[channel];
       Object.assign(pid.readings[channel], {
-        measured: measured.rpm, valid: measured.rpm !== null, duty: measured.dutyMilli / 1000,
+        measured: pid.groups === undefined ? measured.rpm : reading.feedback,
+        valid: measurementValid && (pid.groups === undefined || reading.feedbackValid),
+        duty: measured.dutyMilli / 1000,
       });
     }
     updatePidView(pid, performance.now());
@@ -247,7 +255,10 @@ function startDemo() {
     const ms = Math.round(performance.now() - start);
     const groups = channels.map((channel, index) => {
       const phase = ms / 1000 + index * 1.4;
-      const counts = Math.round(2100 * (Math.sin(phase) - Math.sin(index * 1.4)));
+      const counts = rearPairDemo
+        ? Math.round(countsPerTurn / 60 * (90 * ms / 1000 +
+          20 * (Math.sin(phase) - Math.sin(index * 1.4))))
+        : Math.round(2100 * (Math.sin(phase) - Math.sin(index * 1.4)));
       const a = (counts >>> 1) & 1;
       const b = (counts ^ (counts >>> 1)) & 1;
       return `${channel.toUpperCase()}=${counts} A/B=${a}/${b} err=0`;
@@ -256,9 +267,16 @@ function startDemo() {
     const sample = parseFrame(demoLine);
     const preceding = previous;
     consume(demoLine);
-    updatePidView({ time: ms, readings: Object.fromEntries(channels.map((channel, index) => {
-      const measured = rpmBetween(preceding, sample, channel);
-      const reference = 115 * Math.cos(ms / 1000 + index * 1.4);
+    const measuredWheels = channels.map(channel => rpmBetween(preceding, sample, channel));
+    const rearMeasured = measuredWheels[2] === null || measuredWheels[3] === null
+      ? null : (measuredWheels[2] + measuredWheels[3]) / 2;
+    const rearReference = 100 + 10 * (Math.cos(ms / 1000 + 2.8) + Math.cos(ms / 1000 + 4.2));
+    updatePidView({ time: ms, ...(rearPairDemo ? { groups: [0, 1, 2, 2] } : {}),
+      readings: Object.fromEntries(channels.map((channel, index) => {
+      const measured = rearPairDemo && index >= 2 ? rearMeasured : measuredWheels[index];
+      const reference = rearPairDemo
+        ? (index >= 2 ? rearReference : 100 + 20 * Math.cos(ms / 1000 + index * 1.4))
+        : 115 * Math.cos(ms / 1000 + index * 1.4);
       return [channel, { reference, ramped: reference, measured, valid: measured !== null,
         kp: 0.002, ki: 0.01, kd: 0.0001, duty: Math.min(1, Math.abs(reference) / 330) }];
     })) }, performance.now());
