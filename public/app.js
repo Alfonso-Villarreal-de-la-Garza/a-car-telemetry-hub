@@ -1,5 +1,6 @@
 import { channels, countsPerTurn, lineReader, parseControlFrame, parseFrame, parsePidFrame, parseSensorFrame, rpmBetween } from "./telemetry.js";
 import { mountPidView, updatePidView, clearPidView } from "./pid.js";
+import { directWifiUrl, startWirelessPolling, wirelessManualCaption } from "./wireless.js";
 
 mountPidView(document.getElementById("pid-view"));
 function showView() {
@@ -18,6 +19,7 @@ const byId = (id) => document.getElementById(id);
 const connect = byId("connect");
 const disconnect = byId("disconnect");
 const demo = byId("demo");
+const wifi = byId("wifi");
 const status = byId("status");
 const car = byId("sensor-car");
 const ultrasonicCone = byId("ultrasonic-cone");
@@ -25,7 +27,8 @@ const imuHeadingError = byId("imu-heading-error");
 const imuDirection = byId("imu-direction");
 const ultrasonic = byId("ultrasonic-distance");
 const sensorStatus = byId("sensor-status");
-const useEsp32 = new URLSearchParams(location.search).get("source") === "esp32";
+const useEsp32 = location.hostname === "192.168.4.1" || location.hostname === "acar.local" ||
+  (location.protocol === "http:" && new URLSearchParams(location.search).get("source") === "esp32");
 const rearPairDemo = new URLSearchParams(location.search).get("demo") === "rear-pair";
 const fullScaleRpm = 330;
 const decimal = new Intl.NumberFormat("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -42,7 +45,7 @@ const displays = Object.fromEntries(channels.map((channel) => [
 let mode = "idle";
 let previous = null;
 let reader = null;
-let events = null;
+let wireless = null;
 let demoTimer = null;
 let stopped = false;
 let staleTimer = null;
@@ -84,6 +87,7 @@ function setMode(next) {
   mode = next;
   connect.disabled = mode !== "idle";
   demo.disabled = mode !== "idle";
+  wifi.disabled = mode !== "idle";
   disconnect.disabled = mode === "idle" || mode === "opening" || mode === "closing";
 }
 
@@ -234,16 +238,25 @@ async function connectSerial() {
 }
 
 function connectEsp32() {
-  controlExpected = false;
+  controlExpected = true;
   setMode("esp32");
-  setStatus("Esperando datos del ESP32", "waiting");
-  events = new EventSource("/events");
-  events.onmessage = ({ data }) => consume(data);
-  events.onerror = () => {
-    clearReadings();
-    clearSensors();
-    setStatus("Sin señal del ESP32 · reintentando", "waiting");
-  };
+  setStatus("Wi-Fi · esperando datos del ESP32", "waiting");
+  wireless = startWirelessPolling({
+    onSnapshot(snapshot, reset) {
+      if (reset) {
+        clearReadings();
+        clearSensors();
+      }
+      snapshot.lines.forEach(consume);
+      const caption = wirelessManualCaption(snapshot.manual);
+      setStatus(caption.text, caption.state);
+    },
+    onWaiting(message) {
+      clearReadings();
+      clearSensors();
+      setStatus(message, "waiting");
+    },
+  });
 }
 
 function startDemo() {
@@ -290,7 +303,14 @@ function startDemo() {
 }
 
 connect.addEventListener("click", useEsp32 ? connectEsp32 : connectSerial);
-if (useEsp32) connect.textContent = "Conectar al ESP32";
+if (useEsp32) {
+  connect.textContent = "Conectar Wi-Fi";
+  wifi.hidden = true;
+}
+wifi.addEventListener("click", () => {
+  window.open(directWifiUrl, "_blank", "noopener,noreferrer");
+  setStatus("Conéctate a la red Wi-Fi del carrito y abre 192.168.4.1", "waiting");
+});
 demo.addEventListener("click", startDemo);
 disconnect.addEventListener("click", async () => {
   if (reader) {
@@ -301,8 +321,8 @@ disconnect.addEventListener("click", async () => {
     try { await reader.cancel(); } catch { /* The reader may already have ended. */ }
     return;
   }
-  events?.close();
-  events = null;
+  wireless?.stop();
+  wireless = null;
   clearInterval(demoTimer);
   demoTimer = null;
   clearReadings();

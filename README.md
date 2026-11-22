@@ -10,8 +10,25 @@ error y duty. Error = referencia − medición.
 
 El navegador recibe las tramas USB mediante Web Serial en Chrome o Edge.
 Los datos de USB permanecen en el navegador. El sitio de Cloudflare
-distribuye los archivos de la interfaz y esta versión usa adquisición local.
-La vista del ESP32 requiere el endpoint de telemetría correspondiente.
+distribuye los archivos de la interfaz y conserva esta adquisición local.
+
+También puede usarse la misma interfaz sin USB: conectar la computadora o
+teléfono a la red Wi-Fi del carrito y abrir http://192.168.4.1. El botón
+«Wi-Fi del carrito» del hub abre ese panel local; requiere estar conectado
+a la red del vehículo. No requiere internet. El ESP32 sirve la interfaz
+y un endpoint de solo lectura, `/api/telemetry`, consultado aproximadamente
+cinco veces por segundo. No se agregan órdenes de movimiento a la GUI.
+
+La respuesta reúne cuentas, estados A/B, errores de encoder, revoluciones
+por minuto, vueltas, salida PWM, referencias y ganancias del controlador.
+El estado de conexión del Xbox y de habilitación del STM32 se muestra en
+la cabecera. Los sensores que todavía no transmiten datos permanecen sin
+lecturas. Si una muestra supera un segundo de antigüedad o deja de avanzar
+su secuencia, se eliminan las lecturas y el panel indica que no hay datos
+recientes. Reiniciar el ESP32 o el STM32 limpia el historial anterior.
+
+El hub público con HTTPS abre el panel HTTP local en otra pestaña; no
+intenta consultar una dirección privada HTTP desde la página HTTPS.
 
 La navegación entre apartados conserva la conexión USB. La demostración
 está identificada como datos simulados. Las lecturas que faltan o vencen
@@ -35,6 +52,8 @@ Con versiones anteriores, la telemetría existente sigue disponible.
 ## Desarrollo y publicación
 
 Instalar dependencias con `npm ci` y ejecutar `npm run check`.
+Las pruebas de conversión y de transporte inalámbrico se ejecutan con
+`node --test tests/telemetry.test.js tests/wireless.test.js`.
 Para desarrollo, usar `npm run dev`. Para publicar, ejecutar
 `npx wrangler login` y `npm run deploy`.
 
