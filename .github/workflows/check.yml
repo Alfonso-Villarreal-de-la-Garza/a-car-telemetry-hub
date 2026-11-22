@@ -11,4 +11,4 @@ jobs:
         with:
           node-version: 24
       - run: npm run check
-      - run: node --test
+      - run: npm test

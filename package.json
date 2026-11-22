@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --port 8766",
-    "check": "node --check public/app.js && node --check public/telemetry.js && node --check public/pid.js && node --check public/wireless.js",
+    "check": "node --check public/app.js && node --check public/telemetry.js && node --check public/pid.js && node --check public/wireless.js && node --check public/diagnostics.js",
+    "test": "node --test",
     "deploy": "wrangler deploy"
   },
   "devDependencies": { "wrangler": "4.162.0" }

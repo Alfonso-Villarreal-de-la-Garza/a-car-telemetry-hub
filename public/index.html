@@ -213,6 +213,29 @@
     .view-tabs { display: flex; gap: .3rem; }
     .view-tabs [aria-selected="true"] { color: var(--accent); background: #e6f5ef; border-color: #86bdad; }
     #pid-view { min-height: 0; }
+    #diagnostic-open::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-right: .4rem; border-radius: 50%; background: #9badbf; }
+    #diagnostic-open[data-state="history"]::before { background: #9a681c; }
+    #diagnostic-open[data-state="error"]::before { background: #a22222; }
+    .diagnostic-dialog { width: min(900px, calc(100% - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; padding: 1rem; border: 1px solid var(--border); border-radius: .9rem; color: inherit; background: #fff; }
+    .diagnostic-dialog::backdrop { background: #17283d66; }
+    .diagnostic-dialog header, .diagnostic-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+    .diagnostic-dialog h2 { font-size: 1.15rem; }
+    .diagnostic-dialog h3 { margin: 0 0 .5rem; font-size: .92rem; }
+    .diagnostic-dialog p { font-size: .78rem; line-height: 1.5; }
+    .diagnostic-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem; margin: .8rem 0; }
+    .diagnostic-grid section { min-width: 0; padding: .75rem; border: 1px solid var(--border); border-radius: .6rem; }
+    .diagnostic-fields { display: grid; gap: .5rem; }
+    .diagnostic-fields dd { margin-top: .1rem; font-size: .78rem; }
+    .diagnostic-dialog label { display: block; margin-bottom: .3rem; font-size: .76rem; color: var(--muted); }
+    .diagnostic-dialog select { width: 100%; padding: .35rem; margin-bottom: .6rem; border: 1px solid var(--border); border-radius: .35rem; background: #fff; color: inherit; font: inherit; font-size: .75rem; }
+    .diagnostic-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: .5rem; }
+    .diagnostic-table { width: 100%; border-collapse: collapse; text-align: right; font-size: .77rem; font-variant-numeric: tabular-nums; }
+    .diagnostic-table caption { padding: .5rem; text-align: left; color: var(--muted); }
+    .diagnostic-table th, .diagnostic-table td { padding: .45rem .55rem; border-top: 1px solid var(--border); white-space: nowrap; }
+    .diagnostic-table th:first-child { text-align: left; }
+    .diagnostic-table thead { background: #f4f7fa; }
+    .diagnostic-persistence { color: var(--muted); }
+    @media (max-width: 650px) { .diagnostic-grid { grid-template-columns: 1fr; } }
   </style>
   <script type="module" src="app.js"></script>
 </head>
@@ -235,6 +258,7 @@
       <nav class="view-tabs" role="tablist" aria-label="Apartados del hub">
         <button id="telemetry-tab" type="button" role="tab" aria-selected="true" aria-controls="telemetry-view">Telemetría</button>
         <button id="pid-tab" type="button" role="tab" aria-selected="false" aria-controls="pid-view">PID</button>
+        <button id="diagnostic-open" type="button" aria-haspopup="dialog" aria-controls="diagnostic-dialog" title="Estado actual y evidencia guardada; solo lectura">Diagnóstico</button>
       </nav>
     </header>
 
@@ -375,5 +399,57 @@
     <section id="pid-view" role="tabpanel" aria-labelledby="pid-tab" hidden></section>
     <p class="note">330 RPM equivalen al 100 % de la barra. La posición parte de cero al arrancar la tarjeta. El signo indica el sentido de giro. Conversión de banco de 1132.1 cuentas por vuelta del eje de salida.</p>
   </main>
+  <dialog id="diagnostic-dialog" class="diagnostic-dialog" aria-labelledby="diagnostic-title">
+    <header>
+      <h2 id="diagnostic-title">Diagnóstico del carrito</h2>
+      <button id="diagnostic-close" type="button" aria-label="Cerrar diagnóstico">Cerrar</button>
+    </header>
+    <p>Solo lectura. Este panel no mueve motores, no cambia ganancias y no restablece fallas.</p>
+    <div class="diagnostic-grid">
+      <section aria-labelledby="diagnostic-current-title">
+        <h3 id="diagnostic-current-title">Estado actual</h3>
+        <dl class="diagnostic-fields">
+          <div><dt>Transporte</dt><dd id="diagnostic-transport">Sin conexión</dd></div>
+          <div><dt>Actualización del diagnóstico</dt><dd id="diagnostic-freshness">Aún no recibido</dd></div>
+          <div><dt>Estado del control</dt><dd id="diagnostic-current-state">Sin telemetría reciente del control</dd></div>
+          <div><dt>Identificación del arranque actual</dt><dd id="diagnostic-current-boot">—</dd></div>
+          <div><dt>Indicadores de reinicio STM32, sin interpretar</dt><dd id="diagnostic-reset-flags">—</dd></div>
+          <div><dt>Señales de falla activas ahora</dt><dd id="diagnostic-live-drivers">—</dd></div>
+          <div><dt>Validez actual de encoders</dt><dd id="diagnostic-current-valid">—</dd></div>
+          <div><dt>Condiciones para confirmar un restablecimiento desde el mando</dt><dd id="diagnostic-recovery">No se puede determinar sin datos recientes</dd></div>
+          <div><dt>Última información recibida de la red</dt><dd id="diagnostic-network">—</dd></div>
+          <div><dt>Último estado comunicado por ESP32</dt><dd id="diagnostic-network-runtime">—</dd></div>
+        </dl>
+      </section>
+      <section aria-labelledby="diagnostic-saved-title">
+        <h3 id="diagnostic-saved-title">Incidentes guardados en esta página: <span id="diagnostic-count">0</span></h3>
+        <label for="diagnostic-history">Seleccionar incidente</label>
+        <select id="diagnostic-history" disabled></select>
+        <h3 id="diagnostic-event-title">Sin incidentes recibidos</h3>
+        <p id="diagnostic-event-detail">Esperando un registro del STM32.</p>
+        <dl class="diagnostic-fields">
+          <div><dt>Arranque e incidente de la captura</dt><dd id="diagnostic-event-id">—</dd></div>
+          <div><dt>Momento del incidente</dt><dd id="diagnostic-event-time">—</dd></div>
+          <div><dt>Fallas registradas entonces</dt><dd id="diagnostic-event-faults">—</dd></div>
+          <div><dt>Ruedas señaladas por el incidente</dt><dd id="diagnostic-event-wheels">—</dd></div>
+          <div><dt>Primera recepción en esta página</dt><dd id="diagnostic-event-received">—</dd></div>
+        </dl>
+      </section>
+    </div>
+    <div class="diagnostic-table-wrap">
+      <table class="diagnostic-table">
+        <caption>Captura del incidente seleccionado; estos valores no son lecturas actuales.</caption>
+        <thead><tr><th scope="col">Rueda</th><th scope="col">Referencia (RPM)</th><th scope="col">Medición (RPM)</th><th scope="col">Salida</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Delantera izquierda</th><td id="diagnostic-lf-ref">—</td><td id="diagnostic-lf-rpm">—</td><td id="diagnostic-lf-duty">—</td></tr>
+          <tr><th scope="row">Delantera derecha</th><td id="diagnostic-rf-ref">—</td><td id="diagnostic-rf-rpm">—</td><td id="diagnostic-rf-duty">—</td></tr>
+          <tr><th scope="row">Trasera izquierda</th><td id="diagnostic-lb-ref">—</td><td id="diagnostic-lb-rpm">—</td><td id="diagnostic-lb-duty">—</td></tr>
+          <tr><th scope="row">Trasera derecha</th><td id="diagnostic-rb-ref">—</td><td id="diagnostic-rb-rpm">—</td><td id="diagnostic-rb-duty">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="diagnostic-persistence">El registro de incidentes del STM32 está en RAM y se pierde al reiniciarlo. Esta página conserva hasta 12 incidentes que sí alcanzó a recibir, incluso al desconectar o cambiar de arranque; el historial se pierde al cerrar o recargar la página. Exporta la evidencia antes. Los campos de señales actuales corresponden a la publicación recibida, no al momento del incidente.</p>
+    <footer><span class="note">Exportación local, sin órdenes hacia el carrito.</span><button id="diagnostic-export" type="button" disabled>Exportar evidencia JSON</button></footer>
+  </dialog>
 </body>
 </html>

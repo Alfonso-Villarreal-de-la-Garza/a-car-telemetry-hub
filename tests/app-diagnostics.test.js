@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import * as telemetry from "../public/telemetry.js";
+import * as diagnostics from "../public/diagnostics.js";
+import { directWifiUrl, wirelessManualCaption } from "../public/wireless.js";
+
+const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const wires = readFileSync(new URL("./fixtures/diagnostic_wire.txt", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
+const event = diagnostics.parseDiagnosticFrame(wires[0]);
+const lines = time => [
+  `t=${time} LF=-1132 A/B=1/0 err=0 | RF=1132 A/B=0/1 err=0 | LB=0 A/B=0/1 err=0 | RB=0 A/B=0/0 err=0`,
+  "control state=0 faults=0 drivers=0 valid=15 rpm_milli=0,0,0,0 duty_milli=0,0,0,0 cpr_milli=1132100,1132100,1132100,1132100 sign=-1,1,-1,1",
+  `pid t=${time} ref_milli=0,0,0,0 ramp_milli=0,0,0,0 kp_bits=981668463,981668463,981668463,981668463 ki_bits=0,0,0,0 kd_bits=0,0,0,0`,
+];
+
+// Execute the actual app with its protocol modules and a small DOM surface.
+// Only imports/graphics/transports are injected; application logic is unchanged.
+function harness() {
+  const elements = new Map();
+  const captures = { blob: null, wireless: null, stops: 0 };
+  const clock = { now: 0 };
+  class Element {
+    textContent = ""; value = ""; disabled = false; hidden = false; open = false;
+    dataset = {}; attributes = {}; handlers = new Map(); children = [];
+    style = { setProperty() {} }; classList = { toggle() {} };
+    addEventListener(name, callback) {
+      if (!this.handlers.has(name)) this.handlers.set(name, []);
+      this.handlers.get(name).push(callback);
+    }
+    click() { if (this.disabled) return; return this.handlers.get("click")?.at(-1)?.({}); }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    toggleAttribute(name, enabled) { this.attributes[name] = enabled; }
+    replaceChildren(...children) { this.children = children; }
+    append(...children) { this.children.push(...children); }
+    remove() {}
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+  }
+  for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) {
+    assert.equal(elements.has(id), false, `duplicate HTML id ${id}`);
+    elements.set(id, new Element());
+  }
+  const document = {
+    getElementById(id) { assert.ok(elements.has(id), `missing real HTML element: ${id}`); return elements.get(id); },
+    createElement() { return new Element(); }, body: new Element(),
+  };
+  let nextTimer = 1;
+  const timers = new Map();
+  const setTimer = callback => { const id = nextTimer++; timers.set(id, callback); return id; };
+  const dependencies = {
+    ...telemetry, ...diagnostics, directWifiUrl, wirelessManualCaption,
+    mountPidView() {}, updatePidView() {}, clearPidView() {},
+    startWirelessTelemetry(options) { captures.wireless = options; return { stop() { captures.stops++; } }; },
+    document, window: { addEventListener() {}, open() { throw new Error("unexpected external navigation"); } },
+    location: { hash: "", hostname: "192.168.4.1", protocol: "http:", search: "" }, navigator: {},
+    performance: { now: () => clock.now },
+    setTimeout: setTimer, setInterval: setTimer,
+    clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
+    URL: { createObjectURL(blob) { captures.blob = blob; return "blob:offline-evidence"; }, revokeObjectURL() {} },
+    Blob,
+  };
+  const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
+    "\nreturn { consume, setMode, clearReadings, connectEsp32, renderDiagnostics };";
+  const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
+  return { api, clock, captures, get: id => document.getElementById(id) };
+}
+
+test("actual GUI wires Wi-Fi callbacks, separates live fields, retains evidence through stale data and reboot", async () => {
+  const h = harness();
+  h.api.connectEsp32();
+  const callbacks = h.captures.wireless;
+  for (const name of ["onSnapshot", "onWaiting", "onDiagnostic", "onNetwork", "onTransport"]) assert.equal(typeof callbacks[name], "function");
+  callbacks.onTransport("websocket");
+  callbacks.onNetwork({ mode: "ap", connected: 1, ip: "192.168.4.1", stations: 2,
+    disconnect_reason: 201, heap: 90000, http_stack_hwm_bytes: 4096,
+    publisher_stack_hwm_bytes: 3000, sdk_version: "5.4.2", software_coexistence: 1 });
+  callbacks.onDiagnostic({ ...event, age_ms: 50 }, { esp_session: 33, esp_reset_reason: 1, stm_boot_id: 91 });
+  callbacks.onSnapshot({ lines: lines(1000), manual: { connected: true, ble_guard: true, permission: 0, stm_state: 0, faults: 0, ack_age: 5 } }, false);
+  assert.match(h.get("diagnostic-transport").textContent, /WebSocket/);
+  assert.match(h.get("diagnostic-network").textContent, /ap · 192\.168\.4\.1 · 2 clientes/);
+  assert.match(h.get("diagnostic-network-runtime").textContent, /4096\/3000 bytes · SDK 5\.4\.2/);
+  assert.match(h.get("diagnostic-current-state").textContent, /Desarmado · 0x00000000/);
+  assert.equal(h.get("diagnostic-event-faults").textContent, "0x00000080");
+  assert.equal(h.get("diagnostic-lb-rpm").textContent, "-5.30");
+  h.get("diagnostic-open").click();
+  assert.equal(h.get("diagnostic-dialog").open, true);
+  assert.equal(h.get("telemetry-view").hidden, false);
+  callbacks.onDiagnostic({ ...event, age_ms: 0, live_drivers: 4, current_valid: 11, recovery_ready: 0 });
+  assert.match(h.get("diagnostic-live-drivers").textContent, /trasera izquierda/);
+  assert.match(h.get("diagnostic-current-valid").textContent, /trasera izquierda/);
+  assert.equal(h.get("diagnostic-count").textContent, "1");
+  h.clock.now = 2100;
+  h.api.renderDiagnostics();
+  assert.match(h.get("diagnostic-live-drivers").textContent, /sin dato reciente/);
+  assert.match(h.get("diagnostic-current-state").textContent, /Sin telemetría reciente/);
+  assert.equal(h.get("diagnostic-event-faults").textContent, "0x00000080");
+  callbacks.onWaiting("Wi-Fi sin datos recientes");
+  callbacks.onDiagnostic({ ...diagnostics.parseDiagnosticFrame(wires[1]), age_ms: 0 }, { esp_session: 34, stm_boot_id: 92 });
+  assert.match(h.get("diagnostic-current-boot").textContent, /STM32 92 · ESP32 34/);
+  assert.match(h.get("diagnostic-event-id").textContent, /Arranque 91/);
+  callbacks.onTransport("polling");
+  assert.match(h.get("diagnostic-transport").textContent, /HTTP/);
+  await h.get("disconnect").click();
+  assert.equal(h.captures.stops, 1);
+  assert.match(h.get("diagnostic-freshness").textContent, /sin actualización reciente/);
+  h.get("diagnostic-export").click();
+  const exported = JSON.parse(await h.captures.blob.text());
+  assert.equal(exported.current.mode, "idle");
+  assert.equal(exported.current.diagnostic_fresh, false);
+  assert.equal(exported.current.control, null);
+  assert.equal(exported.current.diagnostic.boot_id, 92);
+  assert.equal(exported.saved_events.length, 1);
+  assert.equal(exported.saved_events[0].boot_id, 91);
+  assert.equal(exported.saved_events[0].live_drivers, 0); // Original saved publication remains intact.
+  assert.match(exported.scope, /Read-only/);
+  assert.equal(harness().get("diagnostic-count").textContent, "0");
+});
+
+test("actual GUI consumes fragmented USB D1 without mixing it into PID or granting movement", async () => {
+  const h = harness();
+  h.api.setMode("serial");
+  const accept = telemetry.lineReader(h.api.consume);
+  const input = wires[0] + "\r\n";
+  for (let offset = 0; offset < input.length; offset += 5) accept(input.slice(offset, offset + 5));
+  assert.equal(h.get("diagnostic-count").textContent, "1");
+  assert.match(h.get("diagnostic-transport").textContent, /USB ST-LINK/);
+  assert.match(h.get("diagnostic-current-state").textContent, /Sin telemetría reciente/);
+  assert.equal(h.get("lf-rpm").textContent, "—");
+  assert.equal(h.get("diagnostic-open").dataset.state, "history");
+  h.get("diagnostic-export").click();
+  const evidence = JSON.parse(await h.captures.blob.text());
+  assert.equal(evidence.saved_events[0].transport, "usb");
+  assert.equal(evidence.saved_events[0].source, 1);
+  assert.equal(evidence.current.transport, "usb");
+  assert.equal(evidence.current.control, null);
+  h.get("diagnostic-close").click();
+  assert.equal(h.get("diagnostic-dialog").open, false);
+  assert.match(html, /se pierde al reiniciarlo/);
+  assert.match(html, /al cerrar o recargar la página/);
+});
