@@ -2,8 +2,10 @@ import { channels, countsPerTurn, lineReader, parseControlFrame, parseFrame, par
 import { mountPidView, updatePidView, clearPidView } from "./pid.js";
 import { directWifiUrl, startWirelessTelemetry, wirelessManualCaption } from "./wireless.js";
 import { DiagnosticHistory, diagnosticCaption, diagnosticWheelNames, parseDiagnostic, parseDiagnosticFrame } from "./diagnostics.js";
+import { mountWaypointEditor } from "./waypoints.js";
 
 mountPidView(document.getElementById("pid-view"));
+const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
 function showView() {
   const pidSelected = location.hash === "#pid";
   document.getElementById("pid-view").hidden = !pidSelected;
@@ -232,7 +234,10 @@ function setStatus(message, state = "idle") {
 }
 
 function setMode(next) {
-  if (next !== mode) diagnosticReceivedAt = null;
+  if (next !== mode) {
+    diagnosticReceivedAt = null;
+    waypointEditor.onSourceDisconnect();
+  }
   mode = next;
   diagnosticTransport = mode === "serial" ? "usb" : mode === "esp32" ? "polling" : mode === "demo" ? "demo" : "none";
   connect.disabled = mode !== "idle";
@@ -243,6 +248,7 @@ function setMode(next) {
 }
 
 function clearReadings() {
+  waypointEditor.onSourceDisconnect();
   clearTimeout(staleTimer);
   previous = null;
   pendingControlFrame = null;
@@ -288,6 +294,19 @@ function consumeControl(frame) {
 }
 
 function consume(line) {
+  if (line.startsWith("@P1,")) {
+    waypointEditor.acceptPose(line);
+    return;
+  }
+  if (line.startsWith("@W1,")) {
+    waypointEditor.acceptCapture(line);
+    return;
+  }
+  const navigationDrops = /^nav_link dropped=(\d+)$/.exec(line);
+  if (navigationDrops) {
+    waypointEditor.acceptDrops(Number(navigationDrops[1]));
+    return;
+  }
   const diagnostic = parseDiagnosticFrame(line);
   if (diagnostic) {
     consumeDiagnostic(diagnostic, "usb");
@@ -421,6 +440,7 @@ function connectEsp32() {
       setStatus(message, "waiting");
     },
     onDiagnostic(record, boot) { consumeDiagnostic(record, "wifi", boot); },
+    onNavigation(value, deliveryAgeMs) { waypointEditor.acceptNavigation(value, { source: "wifi", deliveryAgeMs }); },
     onNetwork(value) { diagnosticNetwork = readNetwork(value); renderDiagnostics(); },
     onTransport(value) { diagnosticTransport = value; renderDiagnostics(); },
   });

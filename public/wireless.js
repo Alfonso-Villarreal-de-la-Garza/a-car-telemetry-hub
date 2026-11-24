@@ -81,7 +81,7 @@ export class WirelessSnapshotTracker {
 // WebSocket carries read-only server snapshots. HTTP polling is automatic when
 // a proxy/browser/server does not support it; neither transport sends commands.
 export function startWirelessTelemetry({
-  onSnapshot, onWaiting, onDiagnostic = () => {}, onNetwork = () => {}, onTransport = () => {},
+  onSnapshot, onWaiting, onDiagnostic = () => {}, onNavigation = () => {}, onNetwork = () => {}, onTransport = () => {},
   fetchImpl = globalThis.fetch, webSocketImpl = globalThis.WebSocket,
   locationImpl = globalThis.location, clock = () => performance.now(),
   setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
@@ -100,6 +100,7 @@ export function startWirelessTelemetry({
       const diagnostic = value.diagnostic === undefined ? null : parseDiagnostic(value.diagnostic);
       if (diagnostic) onDiagnostic(diagnostic, value.boot ?? null);
       if (value.network && typeof value.network === "object") onNetwork(value.network);
+      if (value.navigation && typeof value.navigation === "object") onNavigation(value.navigation, transportAgeMs);
     }
     const result = tracker.accept(value, clock(), transportAgeMs);
     if (result.kind === "fresh") onSnapshot?.(result.snapshot, result.reset);

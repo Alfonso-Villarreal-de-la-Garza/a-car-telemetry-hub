@@ -19,7 +19,7 @@ const lines = time => [
 // Only imports/graphics/transports are injected; application logic is unchanged.
 function harness() {
   const elements = new Map();
-  const captures = { blob: null, wireless: null, stops: 0 };
+  const captures = { blob: null, wireless: null, stops: 0, navigation: [] };
   const clock = { now: 0 };
   class Element {
     textContent = ""; value = ""; disabled = false; hidden = false; open = false;
@@ -52,6 +52,8 @@ function harness() {
   const dependencies = {
     ...telemetry, ...diagnostics, directWifiUrl, wirelessManualCaption,
     mountPidView() {}, updatePidView() {}, clearPidView() {},
+    mountWaypointEditor() { return Object.fromEntries(["onSourceDisconnect", "acceptPose", "acceptCapture", "acceptDrops", "acceptNavigation"]
+      .map(name => [name, (...args) => captures.navigation.push({ name, args })])); },
     startWirelessTelemetry(options) { captures.wireless = options; return { stop() { captures.stops++; } }; },
     document, window: { addEventListener() {}, open() { throw new Error("unexpected external navigation"); } },
     location: { hash: "", hostname: "192.168.4.1", protocol: "http:", search: "" }, navigator: {},
@@ -139,4 +141,25 @@ test("actual GUI consumes fragmented USB D1 without mixing it into PID or granti
   assert.equal(h.get("diagnostic-dialog").open, false);
   assert.match(html, /se pierde al reiniciarlo/);
   assert.match(html, /al cerrar o recargar la página/);
+});
+
+test("app forwards navigation metadata from USB and Wi-Fi and pauses it on disconnect", () => {
+  const h = harness();
+  h.api.setMode("serial");
+  h.captures.navigation.length = 0;
+  h.api.consume("@P1,fixture*0000");
+  h.api.consume("@W1,fixture*0000");
+  h.api.consume("nav_link dropped=2");
+  assert.deepEqual(h.captures.navigation, [
+    { name: "acceptPose", args: ["@P1,fixture*0000"] },
+    { name: "acceptCapture", args: ["@W1,fixture*0000"] },
+    { name: "acceptDrops", args: [2] },
+  ]);
+  assert.equal(h.get("lf-rpm").textContent, "—");
+  h.api.connectEsp32();
+  const navigation = { pose: null, pose_age_ms: 100, events: [], dropped: 0 };
+  h.captures.wireless.onNavigation(navigation, 42);
+  assert.deepEqual(h.captures.navigation.at(-1), { name: "acceptNavigation", args: [navigation, { source: "wifi", deliveryAgeMs: 42 }] });
+  h.captures.wireless.onWaiting("Waiting");
+  assert.equal(h.captures.navigation.at(-1).name, "onSourceDisconnect");
 });

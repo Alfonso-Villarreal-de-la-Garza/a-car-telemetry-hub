@@ -263,6 +263,21 @@ test("optional diagnostic JSON remains compatible and tracks changing current ob
   connection.stop();
 });
 
+test("navigation metadata survives missing wheel telemetry with conservative delivery age", async () => {
+  const navigation = { pose: null, pose_age_ms: 20, events: [], dropped: 0 };
+  const h = harness({ fetchImpl: async () => ({ ok: false, json: async () => ({ schema: 1, navigation }) }) });
+  const records = [];
+  const connection = startWirelessTelemetry({ ...h.options, onNavigation: (...args) => records.push(args) });
+  await h.time.flush();
+  assert.deepEqual(records[0], [navigation, 0]);
+  h.sockets[0].message({ schema: 1, error: "waiting_for_stm32", navigation });
+  assert.deepEqual(records[1], [navigation, 0]);
+  assert.equal(h.snapshots.length, 0);
+  connection.stop();
+  h.sockets[0].message({ schema: 1, navigation });
+  assert.equal(records.length, 2);
+});
+
 test("an aborted HTTP response cannot overwrite a newer WebSocket snapshot", async () => {
   let resolveFetch;
   const h = harness({ fetchImpl: () => new Promise(resolve => { resolveFetch = resolve; }) });

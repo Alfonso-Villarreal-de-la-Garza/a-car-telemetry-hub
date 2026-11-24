@@ -41,6 +41,87 @@ salida traseras corresponden a un solo driver compartido. Puede revisarse
 la vista con datos simulados abriendo `/?demo=rear-pair#pid` y pulsando
 Demostración. Este modo no envía comandos a la tarjeta.
 
+## Editor de waypoints y rutas
+
+El panel del mapa incluye un editor de rutas para preparar el recorrido de
+Pure Pursuit. Se usa una cuadrícula local en **metros**: X crece hacia la
+derecha, Y hacia arriba y el origen está en `(0, 0)`. Las coordenadas
+pertenecen al mapa local; no son posiciones GPS ni píxeles de la pantalla.
+
+El editor permite marcar puntos, arrastrarlos a otra posición, borrar el
+punto seleccionado y cambiar el orden del recorrido. Los números de los
+puntos indican el orden; la línea que los une representa la ruta deseada.
+Las operaciones del editor conservan la conexión de telemetría y el panel
+blanco de escritorio en la misma página.
+
+Hay dos formas de conservar una ruta:
+
+- Guardarla en el navegador para volver a seleccionarla desde la biblioteca
+  local de rutas. Ese almacenamiento pertenece al navegador y al origen de
+  la página; la biblioteca del hub y la del ESP32 son independientes.
+- Descargarla como archivo JSON e importarla después, incluso desde otro
+  navegador, computadora o celular. Esta es también la forma de trasladar
+  una ruta del hub público al panel local del carrito.
+
+Una ruta guardada necesita al menos dos puntos distintos. Se admiten hasta
+256 puntos, coordenadas entre −1000 y 1000 metros y archivos JSON de hasta
+256 KiB. Dos puntos consecutivos no pueden tener la misma posición.
+Los datos incompatibles se rechazan, incluida una versión o referencia de
+mapa diferente.
+
+Formato del archivo:
+
+```json
+{
+  "schema": "acar-route",
+  "version": 1,
+  "name": "Recorrido de prueba",
+  "frame": {
+    "id": "local-map",
+    "units": "m",
+    "origin": "start"
+  },
+  "points": [
+    { "x": 0, "y": 0 },
+    { "x": 2, "y": 0 },
+    { "x": 2, "y": 1 }
+  ]
+}
+```
+
+El archivo conserva el orden de los puntos, el nombre, las unidades y la
+referencia. Tras reiniciar la odometría o cambiar el origen del mapa,
+hay que volver a alinear la posición y el rumbo del carrito con la ruta
+antes de utilizarla físicamente. Guardar el JSON no recupera esa alineación
+por sí mismo.
+
+### Captura desde Xbox
+
+Con el firmware de navegación nuevo en ambas placas, conecta la GUI por USB
+ST-LINK o Wi-Fi y activa **Grabar X**. Cada pulsación de X añade la posición
+estimada del carrito en ese instante; mantener X no repite puntos. A, B, RB
+y Y conservan sus funciones de manejo. La grabación comienza desactivada y
+se pausa si cambian la conexión o el origen, vencen los datos, se pierden
+eventos o se edita la ruta. No incorpora pulsaciones anteriores al inicio.
+
+La estimación usa cuatro encoders, llantas de 68 mm y separación de 200 mm,
+medidas por el equipo; conserva provisionalmente 1132.1 cuentas/vuelta.
+X inicial apunta al frente, Y a la izquierda y el giro positivo es antihorario.
+Es odometría relativa de ruedas, sin fusión de la IMU: requiere verificar
+distancias y giros en el piso, calibrar cada encoder y considerar deslizamiento.
+La flecha solo aparece con posición vigente y origen compatible.
+
+Un borrador vacío puede vincularse al origen actual. Para añadir capturas
+a una ruta ya dibujada o cargada, **Alinear origen** exige confirmar que
+ambos sistemas de coordenadas coinciden; no transforma ni corrige los puntos.
+El JSON conserva `frame.pose_origin` cuando existe. La biblioteca y el
+borrador se guardan por navegador y origen web; exporta JSON para moverlos
+entre localhost, hub.kimi3d.com y la página directa del ESP32.
+
+Esta etapa edita y almacena rutas. La ejecución de Pure Pursuit se integrará
+con posición, rumbo y control de velocidad validados. Guardar, cargar o
+editar puntos no arma motores ni envía órdenes de movimiento.
+
 ## Firmware
 
 El firmware está en
@@ -52,8 +133,8 @@ Con versiones anteriores, la telemetría existente sigue disponible.
 ## Desarrollo y publicación
 
 Instalar dependencias con `npm ci` y ejecutar `npm run check`.
-Las pruebas de conversión y de transporte inalámbrico se ejecutan con
-`node --test tests/telemetry.test.js tests/wireless.test.js`.
+Las pruebas de conversión, diagnóstico, rutas y transporte inalámbrico se
+ejecutan con `npm test`.
 Para desarrollo, usar `npm run dev`. Para publicar, ejecutar
 `npx wrangler login` y `npm run deploy`.
 

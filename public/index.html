@@ -207,6 +207,32 @@
       .wheel-grid article { padding: .4rem; }
       .wheel-grid h2 { font-size: .72rem; }
     }
+    .waypoint-map .lidar-view { display: flex; align-items: stretch; background: #fff; overflow: hidden; }
+    .waypoint-editor { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; gap: .3rem; width: 100%; min-width: 0; min-height: 0; padding: .4rem; }
+    .waypoint-storage, .waypoint-tools, .waypoint-selection, .waypoint-footer { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; min-width: 0; }
+    .waypoint-editor button, .waypoint-editor input, .waypoint-editor select { font: inherit; font-size: .72rem; color: inherit; min-height: 1.75rem; padding: .22rem .35rem; border: 1px solid var(--border); border-radius: .35rem; background: #fff; max-width: 100%; }
+    .waypoint-editor button { white-space: nowrap; }
+    .waypoint-editor input[type="text"] { width: 7rem; min-width: 4rem; flex: 1 1 5.5rem; }
+    .waypoint-storage select { width: 8rem; min-width: 4rem; flex: 1 1 6rem; }
+    .waypoint-editor input[type="number"] { width: 4.4rem; }
+    .waypoint-editor label { display: inline-flex; align-items: center; gap: .2rem; font-size: .7rem; color: var(--muted); }
+    .waypoint-mode[aria-pressed="true"] { border-color: #65a28e; background: #e6f5ef; color: #075d49; }
+    .waypoint-canvas { position: relative; min-height: 4rem; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: .4rem; background: #f8fafc; }
+    .waypoint-canvas svg { display: block; width: 100%; height: 100%; min-height: 0; touch-action: none; user-select: none; }
+    .waypoint-canvas svg:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+    .waypoint-editor[data-mode="add"] svg { cursor: crosshair; }
+    .waypoint-editor[data-mode="move"] .waypoint-node { cursor: grab; }
+    .waypoint-editor[data-mode="delete"] .waypoint-node { cursor: pointer; }
+    .waypoint-path { fill: none; stroke: #08735d; stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+    .waypoint-selection select { max-width: 7rem; }
+    .waypoint-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .12rem .45rem; font-size: .68rem; color: var(--muted); line-height: 1.25; }
+    .waypoint-footer [role="status"] { grid-column: 1 / -1; }
+    .waypoint-pose { grid-column: 1 / -1; }
+    .waypoint-footer [data-state="error"] { color: #a22222; }
+    @media (min-width: 850px) and (min-height: 550px) {
+      .lidar-stack { grid-template-rows: minmax(0, 1.55fr) minmax(0, 1fr); }
+    }
+    @media (max-width: 849px) { .waypoint-map .lidar-view { min-height: 24rem; } }
   </style>
   <style>
     [hidden] { display: none !important; }
@@ -382,10 +408,10 @@
       </section>
 
       <section class="lidar-stack" aria-label="Vistas del LiDAR">
-        <article class="lidar" aria-labelledby="lidar-map-title">
-          <h2 id="lidar-map-title">Mapa del LiDAR</h2>
+        <article class="lidar waypoint-map" aria-labelledby="lidar-map-title">
+          <h2 id="lidar-map-title">Mapa y waypoints</h2>
           <div class="lidar-view" id="lidar-map-view">
-            <p class="lidar-empty">En espera de datos del LiDAR</p>
+            <div id="waypoint-editor" aria-label="Editor de rutas en metros"></div>
           </div>
         </article>
         <article class="lidar" aria-labelledby="lidar-live-title">
