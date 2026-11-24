@@ -141,7 +141,9 @@ export class NavigationRecorder {
     if (frameKey(event) !== frameKey(this.armPose) || frameKey(event) !== frameKey(this.pose)) {
       this.pause(); return { kind: "frame", event };
     }
-    if (!notOlder(event.pose_seq, this.armPose.seq) || !notOlder(event.pose_ms, this.armPose.time_ms)) return { kind: "late", event };
+    // A strictly later STM sample is the recording barrier. Browser and ESP
+    // clocks are independent; this does not infer the exact button-press time.
+    if (!newer(event.pose_seq, this.armPose.seq) || !newer(event.pose_ms, this.armPose.time_ms)) return { kind: "late", event };
     return { kind: "point", event, point: { x: event.x_mm / 1000, y: event.y_mm / 1000 } };
   }
   acceptNavigation(value, now, { source = "wifi", deliveryAgeMs = 0 } = {}) {

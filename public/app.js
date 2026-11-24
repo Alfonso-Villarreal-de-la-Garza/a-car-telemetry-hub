@@ -248,7 +248,8 @@ function setMode(next) {
 }
 
 function clearReadings() {
-  waypointEditor.onSourceDisconnect();
+  // Wheel telemetry and navigation have independent freshness deadlines.
+  // Explicit mode changes disconnect navigation; P1 expires itself at 500 ms.
   clearTimeout(staleTimer);
   previous = null;
   pendingControlFrame = null;

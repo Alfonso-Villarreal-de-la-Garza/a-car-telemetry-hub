@@ -4,6 +4,7 @@ import test from "node:test";
 import * as telemetry from "../public/telemetry.js";
 import * as diagnostics from "../public/diagnostics.js";
 import { directWifiUrl, wirelessManualCaption } from "../public/wireless.js";
+import { NavigationRecorder } from "../public/navigation.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -17,7 +18,7 @@ const lines = time => [
 
 // Execute the actual app with its protocol modules and a small DOM surface.
 // Only imports/graphics/transports are injected; application logic is unchanged.
-function harness() {
+function harness({ navigation = null } = {}) {
   const elements = new Map();
   const captures = { blob: null, wireless: null, stops: 0, navigation: [] };
   const clock = { now: 0 };
@@ -52,8 +53,17 @@ function harness() {
   const dependencies = {
     ...telemetry, ...diagnostics, directWifiUrl, wirelessManualCaption,
     mountPidView() {}, updatePidView() {}, clearPidView() {},
-    mountWaypointEditor() { return Object.fromEntries(["onSourceDisconnect", "acceptPose", "acceptCapture", "acceptDrops", "acceptNavigation"]
-      .map(name => [name, (...args) => captures.navigation.push({ name, args })])); },
+    mountWaypointEditor() {
+      const forward = navigation && {
+        onSourceDisconnect: () => navigation.disconnect(),
+        acceptPose: (value, age = 0, options = {}) => navigation.acceptPose(value, clock.now, age, options.source || "usb"),
+        acceptCapture: value => navigation.acceptCapture(value, clock.now),
+        acceptDrops: value => navigation.acceptDrops(value),
+        acceptNavigation: (value, options = {}) => navigation.acceptNavigation(value, clock.now, options),
+      };
+      return Object.fromEntries(["onSourceDisconnect", "acceptPose", "acceptCapture", "acceptDrops", "acceptNavigation"]
+        .map(name => [name, (...args) => { captures.navigation.push({ name, args }); return forward?.[name](...args); }]));
+    },
     startWirelessTelemetry(options) { captures.wireless = options; return { stop() { captures.stops++; } }; },
     document, window: { addEventListener() {}, open() { throw new Error("unexpected external navigation"); } },
     location: { hash: "", hostname: "192.168.4.1", protocol: "http:", search: "" }, navigator: {},
@@ -161,5 +171,46 @@ test("app forwards navigation metadata from USB and Wi-Fi and pauses it on disco
   h.captures.wireless.onNavigation(navigation, 42);
   assert.deepEqual(h.captures.navigation.at(-1), { name: "acceptNavigation", args: [navigation, { source: "wifi", deliveryAgeMs: 42 }] });
   h.captures.wireless.onWaiting("Waiting");
+  assert.equal(h.captures.navigation.at(-1).name, "acceptNavigation");
+  h.api.setMode("idle");
   assert.equal(h.captures.navigation.at(-1).name, "onSourceDisconnect");
+});
+
+test("wheel telemetry waiting preserves independently fresh navigation while explicit disconnect revokes it", () => {
+  const navigation = new NavigationRecorder(), h = harness({ navigation });
+  h.api.connectEsp32();
+  const callbacks = h.captures.wireless;
+  const pose = { boot_id: 91, frame_seq: 1, seq: 10, time_ms: 1000, valid: 1,
+    x_mm: 1500, y_mm: 0, heading_mdeg: 0, wheel_diameter_um: 68000, track_um: 200000 };
+  callbacks.onNavigation({ pose, pose_age_ms: 0, events: [], dropped: 0 }, 20);
+  assert.equal(navigation.enable(h.clock.now), true);
+  callbacks.onWaiting("Esperando telemetría válida del STM32");
+  assert.equal(navigation.fresh(h.clock.now), true);
+  assert.equal(navigation.recording, true);
+  h.clock.now = 200; h.api.clearReadings();
+  assert.equal(navigation.recording, true);
+  assert.equal(navigation.fresh(479), true);
+  h.clock.now = 480;
+  assert.equal(navigation.tick(480), true);
+  assert.equal(navigation.recording, false);
+  callbacks.onNavigation({ pose: { ...pose, seq: 11, time_ms: 1010 }, pose_age_ms: 0, events: [], dropped: 0 }, 0);
+  assert.equal(navigation.enable(h.clock.now), true);
+  h.api.setMode("idle");
+  assert.equal(navigation.fresh(h.clock.now), false);
+  assert.equal(navigation.recording, false);
+});
+
+test("actual GUI receives navigation drop metadata from fragmented STM USB CRLF output", () => {
+  const h = harness(); h.api.setMode("serial"); h.captures.navigation.length = 0;
+  const navigation = readFileSync(new URL("./fixtures/navigation_wire.txt", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
+  const accept = telemetry.lineReader(h.api.consume);
+  const input = `${navigation[0]}\r\nnav_link dropped=2\r\n${navigation[1]}\r\n`;
+  for (let offset = 0; offset < input.length; offset += 3) accept(input.slice(offset, offset + 3));
+  assert.deepEqual(h.captures.navigation, [
+    { name: "acceptPose", args: [navigation[0]] },
+    { name: "acceptDrops", args: [2] },
+    { name: "acceptCapture", args: [navigation[1]] },
+  ]);
+  assert.equal(h.get("lf-rpm").textContent, "—");
+  assert.equal(h.get("diagnostic-current-state").textContent.includes("Sin telemetría reciente"), true);
 });

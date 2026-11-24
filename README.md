@@ -102,7 +102,19 @@ ST-LINK o Wi-Fi y activa **Grabar X**. Cada pulsación de X añade la posición
 estimada del carrito en ese instante; mantener X no repite puntos. A, B, RB
 y Y conservan sus funciones de manejo. La grabación comienza desactivada y
 se pausa si cambian la conexión o el origen, vencen los datos, se pierden
-eventos o se edita la ruta. No incorpora pulsaciones anteriores al inicio.
+eventos o se edita la ruta. Los eventos retenidos ya observados no se
+incorporan al activar la grabación.
+
+Al activar Grabar X se toma la última pose como referencia: espera una
+muestra posterior antes de pulsar X. Los eventos cuya pose sea igual o
+anterior a esa referencia se descartan. Es una barrera de muestras; no una
+sincronización absoluta entre los relojes de navegador, ESP32 y STM32.
+La navegación conserva su propio vencimiento de 500 ms aunque falte una
+muestra de las otras lecturas. Desconectar la fuente sí pausa la captura.
+
+La lectura USB admite LF y CRLF, incluso divididos entre paquetes. Las
+actualizaciones de posición modifican solo la flecha; el mapa y los puntos
+se reconstruyen al editar o cambiar la vista.
 
 La estimación usa cuatro encoders, llantas de 68 mm y separación de 200 mm,
 medidas por el equipo; conserva provisionalmente 1132.1 cuentas/vuelta.

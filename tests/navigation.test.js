@@ -87,18 +87,23 @@ test("recording defaults off, ignores retained events and captures the event's f
   assert.equal(state.acceptCapture(capture(), 0).kind, "baseline");
   assert.equal(state.enable(5), true);
   state.acceptPose(pose({ seq: 12, time_ms: 1020, x_mm: 9000 }), 10);
-  const result = state.acceptCapture(capture({ seq: 2, x_mm: 1700 }), 20);
+  const result = state.acceptCapture(capture({ seq: 2, pose_seq: 11, pose_ms: 1010, x_mm: 1700 }), 20);
   assert.equal(result.kind, "point");
   assert.deepEqual(result.point, { x: 1.7, y: -2 });
   assert.equal(state.acceptCapture(capture({ seq: 2, x_mm: 1700 }), 21).kind, "replay");
   assert.equal(state.pose.x_mm, 9000);
 });
 
-test("first unseen historical event cannot backfill after Grabar X was enabled", () => {
+test("the recording barrier rejects delayed equal or older pose samples and needs both fields strictly newer", () => {
   const state = new NavigationRecorder();
   state.acceptPose(pose(), 0); state.enable(0);
   assert.equal(state.acceptCapture(capture({ pose_seq: 9, pose_ms: 990 }), 1).kind, "late");
-  assert.equal(state.acceptCapture(capture({ seq: 2, pose_seq: 10, pose_ms: 1000 }), 2).kind, "point");
+  assert.equal(state.acceptCapture(capture({ seq: 2, pose_seq: 10, pose_ms: 1000 }), 2).kind, "late");
+  assert.equal(state.acceptCapture(capture({ seq: 3, pose_seq: 11, pose_ms: 1000 }), 3).kind, "late");
+  assert.equal(state.acceptCapture(capture({ seq: 4, pose_seq: 10, pose_ms: 1010 }), 4).kind, "late");
+  assert.equal(state.recording, true);
+  assert.equal(state.acceptCapture(capture({ seq: 5, pose_seq: 11, pose_ms: 1010 }), 5).kind, "point");
+  assert.equal(state.acceptCapture(capture({ seq: 2, pose_seq: 10, pose_ms: 1000 }), 6).kind, "replay");
 });
 
 test("session, origin, source and disconnection changes revoke capture without automatic reenabling", () => {
@@ -142,10 +147,11 @@ test("combined batches validate age and distinguish consumed history eviction fr
   const state = new NavigationRecorder();
   const batch = { pose: wire(poseFields(pose())), pose_age_ms: 50, events: [wire(captureFields(capture()))], dropped: 0 };
   state.acceptNavigation(batch, 0); assert.equal(state.enable(0), true);
-  let result = state.acceptNavigation({ ...batch, events: [wire(captureFields(capture({ seq: 2 })))] }, 100);
+  const later = { ...batch, pose: wire(poseFields(pose({ seq: 11, time_ms: 1010 }))) };
+  let result = state.acceptNavigation({ ...later, events: [wire(captureFields(capture({ seq: 2, pose_seq: 11, pose_ms: 1010 })))] }, 100);
   assert.equal(result.events[0].kind, "point");
   assert.equal(state.acceptCapture(capture({ seq: 2 }), 101).kind, "replay");
-  result = state.acceptNavigation({ ...batch, dropped: 1, events: [wire(captureFields(capture({ seq: 3 })))] }, 120);
+  result = state.acceptNavigation({ ...later, dropped: 1, events: [wire(captureFields(capture({ seq: 3, pose_seq: 11, pose_ms: 1010 })))] }, 120);
   assert.equal(result.pausedForDrop, false); assert.equal(result.events[0].kind, "point");
   result = state.acceptNavigation({ ...batch, dropped: 2, events: [wire(captureFields(capture({ seq: 6 })))] }, 125);
   assert.equal(result.pausedForDrop, true); assert.equal(result.events[0].kind, "gap");

@@ -95,6 +95,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   const canvas = row("waypoint-canvas");
   const svg = svgElement("svg", { id: "wp-map", role: "application", tabindex: 0,
     "aria-label": "Editor de waypoints en metros", "aria-describedby": "wp-status" });
+  const carLayer = svgElement("g", { "pointer-events": "none" });
+  let mapSnapshot = null, carMarker = null, carTransform = null;
   canvas.append(svg);
   const selection = row("waypoint-selection");
   const pointSelect = element("select", { id: "wp-point", "aria-label": "Punto seleccionado" });
@@ -203,7 +205,25 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
       ? `Odometría · X ${number.format(pose.x_mm / 1000)} · Y ${number.format(pose.y_mm / 1000)} m · giro ${number.format(pose.heading_mdeg / 1000)}°${route.points.length && !sameOrigin(pose) ? " · origen sin alinear" : ""}`
       : "Sin posición vigente del carrito · X no graba";
   }
+  function renderCar() {
+    const pose = navigation.currentPose(clock());
+    if (!pose || (route.points.length && !sameOrigin(pose))) {
+      carMarker?.remove(); carMarker = null; carTransform = null; return;
+    }
+    if (!carMarker) {
+      carMarker = svgElement("g", { id: "wp-car", role: "img", "aria-label": "Posición y rumbo estimados del carrito" });
+      carMarker.append(svgElement("path", { d: "M13 0 -8 -7 -5 0 -8 7Z", fill: "#2c6cb0", stroke: "#fff", "stroke-width": 1.5 }));
+      carMarker.append(svgElement("circle", { cx: 0, cy: 0, r: 2, fill: "#fff" }));
+      carLayer.append(carMarker);
+    }
+    const point = worldToScreen({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }, view, size);
+    const transform = `translate(${point.x} ${point.y}) rotate(${-pose.heading_mdeg / 1000})`;
+    if (transform !== carTransform) { carMarker.setAttribute("transform", transform); carTransform = transform; }
+  }
   function renderMap() {
+    const snapshot = [route, view.x, view.y, view.span, size.width, size.height, selected, mode];
+    if (mapSnapshot && snapshot.every((value, index) => value === mapSnapshot[index])) { renderCar(); return; }
+    mapSnapshot = snapshot;
     svg.setAttribute("viewBox", `0 0 ${size.width} ${size.height}`);
     const scale = size.width / view.span;
     const left = view.x - view.span / 2, right = view.x + view.span / 2;
@@ -238,16 +258,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
       nodes.append(node);
     });
     const frame = svgElement("text", { x: size.width - 7, y: 13, "text-anchor": "end", fill: "#52647a", "font-size": 10, "pointer-events": "none" }, "Mapa local · m");
-    const carPose = navigation.currentPose(clock());
-    const car = carPose && (!route.points.length || sameOrigin(carPose)) ? svgElement("g", {
-      id: "wp-car", role: "img", "aria-label": "Posición y rumbo estimados del carrito",
-      transform: (() => { const p = worldToScreen({ x: carPose.x_mm / 1000, y: carPose.y_mm / 1000 }, view, size); return `translate(${p.x} ${p.y}) rotate(${-carPose.heading_mdeg / 1000})`; })(),
-    }) : null;
-    if (car) {
-      car.append(svgElement("path", { d: "M13 0 -8 -7 -5 0 -8 7Z", fill: "#2c6cb0", stroke: "#fff", "stroke-width": 1.5 }));
-      car.append(svgElement("circle", { cx: 0, cy: 0, r: 2, fill: "#fff" }));
-    }
-    svg.replaceChildren(grid, path, nodes, ...(car ? [car] : []), frame);
+    svg.replaceChildren(grid, path, nodes, carLayer, frame);
+    renderCar();
     svg.style.cursor = mode === "pan" ? "grab" : mode === "delete" ? "not-allowed" : mode === "move" ? "move" : "crosshair";
   }
   function render() {
@@ -313,7 +325,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
       } catch (error) { message(`X no añadió un punto: ${error.message}`, true); }
     } else if (result.kind === "rejected") message(`X no añadió un punto: ${result.message}.`, true);
     else if (result.kind === "gap") pausedNavigation("Grabación X pausada: faltan eventos entre pulsaciones. Revisa la ruta antes de continuar.");
-    else if (result.kind === "late") message("X anterior al inicio de grabación descartada.");
+    else if (result.kind === "late") message("X descartada: espera una muestra posterior al inicio de grabación y vuelve a pulsar X.");
     else if (["frame", "session", "stale"].includes(result.kind)) {
       pausedNavigation("Grabación X pausada: cambió el arranque o falta posición vigente. Comprueba el origen y vuelve a habilitar.");
     }
@@ -359,7 +371,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     }
     if (!navigation.enable(clock())) throw new Error("La posición dejó de estar vigente; espera otra muestra.");
     renderNavigation();
-    message(storageIssue || "Grabación activa: cada pulsación de X guarda la posición del carrito, no la del cursor.", Boolean(storageIssue));
+    message(storageIssue || "Grabación activa: espera la siguiente muestra y pulsa X para guardar la posición del carrito, no la del cursor.", Boolean(storageIssue));
   }));
   listen(align, "click", () => attempt(() => {
     const pose = navigation.currentPose(clock());

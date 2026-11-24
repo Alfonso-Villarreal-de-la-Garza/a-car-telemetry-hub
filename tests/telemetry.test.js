@@ -77,3 +77,21 @@ test("Serial fragmentation preserves legacy, control and PID boundaries", () => 
   assert.equal(parsePidFrame(lines[1]).readings.lb.reference, -30);
   assert.equal(parsePidFrame(lines[2]).readings.lb.feedback, -27);
 });
+
+test("Serial lines normalize CRLF only at a completed boundary across fragmented chunks", () => {
+  const lines = [], accept = lineReader(line => lines.push(line));
+  accept("in\rside\r");
+  assert.deepEqual(lines, []);
+  accept("\nLF\nbare\r");
+  assert.deepEqual(lines, ["in\rside", "LF"]);
+  accept("x\n\r\n");
+  assert.deepEqual(lines, ["in\rside", "LF", "bare\rx", ""]);
+});
+
+test("Serial CRLF normalization preserves the input bound and recovers after oversized records", () => {
+  const lines = [], accept = lineReader(line => lines.push(line));
+  accept("a".repeat(511) + "\r"); accept("\n");
+  accept("b".repeat(512) + "\r\n");
+  accept("c".repeat(513)); accept("continued\r\nnav_link dropped=2\r"); accept("\n");
+  assert.deepEqual(lines, ["a".repeat(511), "nav_link dropped=2"]);
+});

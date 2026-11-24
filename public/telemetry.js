@@ -112,7 +112,10 @@ export function lineReader(onLine) {
   return (text) => {
     const lines = text.split("\n");
     for (const line of lines.slice(0, -1)) {
-      if (!discard && pending.length + line.length <= 512) onLine(pending + line);
+      if (!discard && pending.length + line.length <= 512) {
+        const complete = pending + line;
+        onLine(complete.endsWith("\r") ? complete.slice(0, -1) : complete);
+      }
       pending = "";
       discard = false;
     }
