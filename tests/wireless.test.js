@@ -306,3 +306,84 @@ test("polling request timeout aborts and retries without concurrent requests", a
   await h.time.flush();
   assert.equal(inFlight, 0);
 });
+
+test("invalid or replayed responses preserve a prior fresh snapshot only until its original deadline", async () => {
+  const h = harness({ fetchImpl: () => new Promise(() => {}) });
+  const connection = startWirelessTelemetry(h.options);
+  h.sockets[0].message(sample({ sequence: 20 })); // Expires at t=900.
+  for (const value of [sample({ sequence: 21, age_ms: 0xffffffff }), sample({ sequence: 19 }),
+    { schema: 1, error: "waiting_for_stm32" }]) {
+    await h.time.tick(200);
+    h.sockets[0].message(value);
+    assert.equal(h.waiting.length, 0);
+    assert.equal(h.snapshots.length, 1);
+  }
+  await h.time.tick(299);
+  assert.equal(h.waiting.length, 0);
+  await h.time.tick(1);
+  assert.match(h.waiting.at(-1), /sin datos recientes/);
+  assert.equal(h.snapshots.length, 1);
+  connection.stop();
+});
+
+test("transient HTTP fallback failures do not blank fresh data and a new sample recovers before expiry", async () => {
+  let requests = 0, recovered = false;
+  const h = harness({ fetchImpl: () => {
+    if (++requests === 1) return new Promise(() => {});
+    return recovered ? Promise.resolve({ ok: true, json: async () => sample({ sequence: 21 }) })
+      : Promise.reject(new Error("transient transport failure"));
+  } });
+  const connection = startWirelessTelemetry(h.options);
+  h.sockets[0].message(sample({ sequence: 20 }));
+  await h.time.tick(200);
+  h.sockets[0].fail();
+  await h.time.tick(200);
+  assert.equal(h.transports.at(-1), "polling");
+  assert.equal(h.waiting.length, 0);
+  assert.equal(h.snapshots.length, 1);
+  recovered = true;
+  await h.time.tick(200);
+  assert.equal(h.snapshots.at(-1)[0].sequence, 21);
+  assert.equal(h.waiting.length, 0);
+  await h.time.tick(899); // Cached repeats must still expire at t=1500.
+  assert.equal(h.waiting.length, 0);
+  await h.time.tick(1);
+  assert.match(h.waiting.at(-1), /sin datos recientes|telemetría detenida/);
+  connection.stop();
+});
+
+test("cached duplicate packets and invalid packets never postpone source expiration", async () => {
+  const h = harness({ fetchImpl: () => new Promise(() => {}) });
+  const connection = startWirelessTelemetry(h.options);
+  h.sockets[0].message(sample({ sequence: 20 }));
+  for (let index = 0; index < 4; index++) {
+    await h.time.tick(200);
+    h.sockets[0].message(sample({ sequence: 20, age_ms: 0 }));
+    h.sockets[0].message(sample({ sequence: 21, age_ms: 1001 }));
+  }
+  assert.equal(h.waiting.length, 0);
+  await h.time.tick(99);
+  assert.equal(h.waiting.length, 0);
+  await h.time.tick(1);
+  assert.equal(h.waiting.length > 0, true);
+  h.sockets[0].message(sample({ sequence: 20, age_ms: 0 }));
+  assert.equal(h.snapshots.length, 1);
+  h.sockets[0].message(sample({ sequence: 22, age_ms: 0 }));
+  assert.equal(h.snapshots.length, 2);
+  connection.stop();
+});
+
+test("startup failure reports waiting immediately and stopping suppresses late retry callbacks", async () => {
+  const h = harness({ fetchImpl: async () => { throw new Error("offline at startup"); } });
+  const connection = startWirelessTelemetry(h.options);
+  await h.time.flush();
+  assert.match(h.waiting[0], /Sin señal/);
+  assert.equal(h.snapshots.length, 0);
+  connection.stop();
+  const notices = h.waiting.length;
+  h.sockets[0].message(sample());
+  await h.time.tick(5000);
+  assert.equal(h.waiting.length, notices);
+  assert.equal(h.snapshots.length, 0);
+  assert.equal(h.time.tasks.size, 0);
+});

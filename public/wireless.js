@@ -90,7 +90,8 @@ export function startWirelessTelemetry({
   let stopped = false, socket = null, socketLive = false, polling = true;
   let pollTimer, retryTimer, watchdogTimer, connectTimer, requestTimer, controller;
   let retryDelay = 1000, lastSocketMessage = null, pollEpoch = 0;
-  const waiting = reason => { if (!stopped) onWaiting?.(reason); };
+  // A failed packet cannot invalidate a different, still-fresh snapshot.
+  const waiting = reason => { if (!stopped && !tracker.isFresh(clock())) onWaiting?.(reason); };
   const clear = timer => { if (timer !== undefined) clearTimeoutImpl(timer); };
   function accept(value, transportAgeMs = 0) {
     if (stopped) return;

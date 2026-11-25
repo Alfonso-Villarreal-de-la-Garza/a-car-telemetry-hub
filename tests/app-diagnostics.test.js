@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import * as telemetry from "../public/telemetry.js";
 import * as diagnostics from "../public/diagnostics.js";
-import { directWifiUrl, wirelessManualCaption } from "../public/wireless.js";
+import { directWifiUrl, wirelessManualCaption, startWirelessTelemetry } from "../public/wireless.js";
 import { NavigationRecorder } from "../public/navigation.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
@@ -20,7 +20,7 @@ const lines = time => [
 // Only imports/graphics/transports are injected; application logic is unchanged.
 function harness({ navigation = null } = {}) {
   const elements = new Map();
-  const captures = { blob: null, wireless: null, stops: 0, navigation: [] };
+  const captures = { blob: null, wireless: null, stops: 0, navigation: [], pid: null, pidClears: 0 };
   const clock = { now: 0 };
   class Element {
     textContent = ""; value = ""; disabled = false; hidden = false; open = false;
@@ -52,7 +52,8 @@ function harness({ navigation = null } = {}) {
   const setTimer = callback => { const id = nextTimer++; timers.set(id, callback); return id; };
   const dependencies = {
     ...telemetry, ...diagnostics, directWifiUrl, wirelessManualCaption,
-    mountPidView() {}, updatePidView() {}, clearPidView() {},
+    mountPidView() {}, updatePidView(frame) { captures.pid = frame; },
+    clearPidView() { captures.pid = null; captures.pidClears++; },
     mountWaypointEditor() {
       const forward = navigation && {
         onSourceDisconnect: () => navigation.disconnect(),
@@ -213,4 +214,53 @@ test("actual GUI receives navigation drop metadata from fragmented STM USB CRLF 
   ]);
   assert.equal(h.get("lf-rpm").textContent, "—");
   assert.equal(h.get("diagnostic-current-state").textContent.includes("Sin telemetría reciente"), true);
+});
+
+test("real wireless freshness keeps GUI wheel and PID data through transient responses then clears them at expiry", async () => {
+  const h = harness(); h.api.connectEsp32();
+  const tasks = new Map(); let nextTimer = 1, socket;
+  class Socket {
+    constructor() { socket = this; }
+    close() {}
+    message(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
+  }
+  const connection = startWirelessTelemetry({ ...h.captures.wireless,
+    webSocketImpl: Socket, fetchImpl: () => new Promise(() => {}),
+    locationImpl: { href: "http://192.168.4.1/" }, clock: () => h.clock.now,
+    setTimeoutImpl(callback, delay) {
+      const id = nextTimer++; tasks.set(id, { callback, due: h.clock.now + delay }); return id;
+    },
+    clearTimeoutImpl(id) { tasks.delete(id); },
+  });
+  const advanceTo = async now => {
+    for (;;) {
+      const next = [...tasks].filter(([, task]) => task.due <= now).sort((a, b) => a[1].due - b[1].due)[0];
+      if (!next) break;
+      h.clock.now = next[1].due; tasks.delete(next[0]); next[1].callback();
+      for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    }
+    h.clock.now = now;
+  };
+  const packet = (sequence, age_ms = 100) => ({ schema: 1, session: 42, sequence, age_ms, lines: lines(1000),
+    manual: { connected: false, ble_guard: false, permission: 0, stm_state: 0, faults: 0, valid: 15, reason: 0, ack_age: 10 } });
+  socket.message(packet(7)); // The source deadline is t=900, not t=1000.
+  const values = () => [h.get("lf-counts").textContent, h.get("lf-rpm").textContent, h.get("lf-turns").textContent];
+  const before = values(), pid = h.captures.pid, clears = h.captures.pidClears;
+  assert.equal(before.every(value => value !== "—"), true);
+  assert.ok(pid);
+  await advanceTo(200); socket.message(packet(8, 0xffffffff));
+  await advanceTo(400); socket.message(packet(6));
+  await advanceTo(800); socket.message(packet(7, 0));
+  await advanceTo(899);
+  assert.deepEqual(values(), before);
+  assert.equal(h.captures.pid, pid);
+  assert.equal(h.captures.pidClears, clears);
+  await advanceTo(900);
+  assert.deepEqual(values(), ["—", "—", "—"]);
+  assert.equal(h.captures.pid, null);
+  socket.message(packet(8, 0));
+  assert.deepEqual(values(), before);
+  assert.ok(h.captures.pid);
+  connection.stop();
+  assert.equal(tasks.size, 0);
 });
