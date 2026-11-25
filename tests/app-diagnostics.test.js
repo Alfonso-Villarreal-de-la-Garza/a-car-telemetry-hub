@@ -5,6 +5,7 @@ import * as telemetry from "../public/telemetry.js";
 import * as diagnostics from "../public/diagnostics.js";
 import { directWifiUrl, wirelessManualCaption, startWirelessTelemetry } from "../public/wireless.js";
 import { NavigationRecorder } from "../public/navigation.js";
+import * as imuProtocol from "../public/imu.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -18,21 +19,21 @@ const lines = time => [
 
 // Execute the actual app with its protocol modules and a small DOM surface.
 // Only imports/graphics/transports are injected; application logic is unchanged.
-function harness({ navigation = null } = {}) {
+function harness({ navigation = null, waypoint = null } = {}) {
   const elements = new Map();
   const captures = { blob: null, wireless: null, stops: 0, navigation: [], pid: null, pidClears: 0 };
   const clock = { now: 0 };
   class Element {
     textContent = ""; value = ""; disabled = false; hidden = false; open = false;
     dataset = {}; attributes = {}; handlers = new Map(); children = [];
-    style = { setProperty() {} }; classList = { toggle() {} };
+    style = { setProperty(name, value) { this[name] = value; } }; classList = { toggle() {} };
     addEventListener(name, callback) {
       if (!this.handlers.has(name)) this.handlers.set(name, []);
       this.handlers.get(name).push(callback);
     }
     click() { if (this.disabled) return; return this.handlers.get("click")?.at(-1)?.({}); }
     setAttribute(name, value) { this.attributes[name] = value; }
-    toggleAttribute(name, enabled) { this.attributes[name] = enabled; }
+    toggleAttribute(name, enabled) { this.attributes[name] = enabled; if (name === "hidden") this.hidden = enabled; }
     replaceChildren(...children) { this.children = children; }
     append(...children) { this.children.push(...children); }
     remove() {}
@@ -49,9 +50,9 @@ function harness({ navigation = null } = {}) {
   };
   let nextTimer = 1;
   const timers = new Map();
-  const setTimer = callback => { const id = nextTimer++; timers.set(id, callback); return id; };
+  const setTimer = (callback, delay = 0) => { const id = nextTimer++; timers.set(id, { callback, due: clock.now + delay }); return id; };
   const dependencies = {
-    ...telemetry, ...diagnostics, directWifiUrl, wirelessManualCaption,
+    ...telemetry, ...diagnostics, ...imuProtocol, directWifiUrl, wirelessManualCaption,
     mountPidView() {}, updatePidView(frame) { captures.pid = frame; },
     clearPidView() { captures.pid = null; captures.pidClears++; },
     mountWaypointEditor() {
@@ -62,8 +63,17 @@ function harness({ navigation = null } = {}) {
         acceptDrops: value => navigation.acceptDrops(value),
         acceptNavigation: (value, options = {}) => navigation.acceptNavigation(value, clock.now, options),
       };
-      return Object.fromEntries(["onSourceDisconnect", "acceptPose", "acceptCapture", "acceptDrops", "acceptNavigation"]
-        .map(name => [name, (...args) => { captures.navigation.push({ name, args }); return forward?.[name](...args); }]));
+      return { ...Object.fromEntries(["onSourceDisconnect", "acceptPose", "acceptCapture", "acceptDrops", "acceptNavigation"]
+        .map(name => [name, (...args) => { captures.navigation.push({ name, args }); return forward?.[name](...args); }])),
+        canZeroReference: () => waypoint?.allowed ?? false,
+        getCurrentRawPose: () => waypoint?.fresh ? { ...waypoint.pose } : null,
+        zeroReference() {
+          waypoint.calls++;
+          if (!waypoint.commitAllowed) return { ok: false, message: "No se pudo alinear el mapa." };
+          waypoint.zeroed = true; return { ok: true, message: "Cero de vista aplicado." };
+        },
+        resetReference() { if (waypoint) waypoint.zeroed = false; },
+      };
     },
     startWirelessTelemetry(options) { captures.wireless = options; return { stop() { captures.stops++; } }; },
     document, window: { addEventListener() {}, open() { throw new Error("unexpected external navigation"); } },
@@ -75,9 +85,17 @@ function harness({ navigation = null } = {}) {
     Blob,
   };
   const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
-    "\nreturn { consume, setMode, clearReadings, connectEsp32, renderDiagnostics };";
+    "\nreturn { consume, setMode, clearReadings, connectEsp32, renderDiagnostics, zeroReferences, updateZeroReferenceButton, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}) };";
   const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
-  return { api, clock, captures, get: id => document.getElementById(id) };
+  const advanceTo = now => {
+    for (;;) {
+      const next = [...timers].filter(([, task]) => task.due <= now).sort((a, b) => a[1].due - b[1].due)[0];
+      if (!next) break;
+      clock.now = next[1].due; timers.delete(next[0]); next[1].callback();
+    }
+    clock.now = now;
+  };
+  return { api, clock, captures, advanceTo, get: id => document.getElementById(id) };
 }
 
 test("actual GUI wires Wi-Fi callbacks, separates live fields, retains evidence through stale data and reboot", async () => {
@@ -263,4 +281,182 @@ test("real wireless freshness keeps GUI wheel and PID data through transient res
   assert.ok(h.captures.pid);
   connection.stop();
   assert.equal(tasks.size, 0);
+});
+
+test("USB I1 owns the relative heading without legacy placeholders renewing its deadline or clearing front range", () => {
+  const imuWires = readFileSync(new URL("./fixtures/imu_wire.txt", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
+  const h = harness(); h.api.setMode("serial");
+  h.api.consume("sensor t=900 yaw=45.0 front=20");
+  assert.match(h.get("imu-heading-error").textContent, /45/);
+  const accept = telemetry.lineReader(h.api.consume);
+  const input = imuWires[0] + "\r\n";
+  for (let index = 0; index < input.length; index += 3) accept(input.slice(index, index + 3));
+  assert.equal(h.get("imu-direction").textContent, "Derecha");
+  assert.match(h.get("imu-heading-error").textContent, /90/);
+  assert.equal(h.get("sensor-car").hidden, false);
+  assert.equal(h.get("sensor-car").style["--heading-error"], "90deg");
+  h.advanceTo(400);
+  h.api.consume("sensor t=1400 yaw=0 front=25");
+  assert.match(h.get("imu-heading-error").textContent, /90/);
+  assert.match(h.get("ultrasonic-distance").textContent, /25/);
+  h.advanceTo(485); // I1 source age15 means expiry is500-15, unchanged by legacy input.
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  assert.equal(h.get("sensor-car").hidden, true);
+  assert.match(h.get("ultrasonic-distance").textContent, /25/);
+  h.api.consume("sensor t=1500 yaw=0 front=30");
+  assert.equal(h.get("imu-direction").textContent, "Sin rumbo");
+  h.api.setMode("idle"); h.api.setMode("serial");
+  h.api.consume("sensor t=1600 yaw=-45 front=na");
+  assert.equal(h.get("imu-direction").textContent, "Izquierda");
+});
+
+test("Wi-Fi IMU remains fresh during wheel waiting then expires independently and explicit null never shows aligned zero", () => {
+  const imuWires = readFileSync(new URL("./fixtures/imu_wire.txt", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
+  const h = harness(); h.api.connectEsp32(); const callbacks = h.captures.wireless;
+  callbacks.onImu({ wire: imuWires[0], age_ms: 42 }, 100);
+  assert.equal(h.get("imu-direction").textContent, "Derecha");
+  callbacks.onWaiting("Esperando ruedas");
+  assert.equal(h.get("imu-direction").textContent, "Derecha");
+  h.advanceTo(342); assert.equal(h.get("sensor-car").hidden, false);
+  h.advanceTo(343); assert.equal(h.get("sensor-car").hidden, true);
+  callbacks.onImu({ wire: imuWires[1], age_ms: 42 }, 0);
+  assert.equal(h.get("imu-direction").textContent, "Izquierda");
+  callbacks.onImu(null, 0);
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  assert.equal(h.get("imu-direction").textContent, "Sin rumbo");
+  h.api.consume("sensor t=1700 yaw=0 front=na");
+  assert.equal(h.get("imu-direction").textContent, "Sin rumbo");
+});
+
+test("calibration and faults replace the IMU angle with explicit status and disconnect hides it", () => {
+  const imuWires = readFileSync(new URL("./fixtures/imu_wire.txt", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
+  const h = harness(); h.api.setMode("serial");
+  h.api.consume(imuWires[0]);
+  h.api.consume(imuWires[3]);
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  assert.match(h.get("sensor-status").textContent, /Calibrando/);
+  h.api.consume(imuWires[4]);
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  assert.match(h.get("sensor-status").textContent, /Falla/);
+  h.api.consume(imuWires[6]);
+  assert.equal(h.get("imu-direction").textContent, "Opuesto");
+  h.api.setMode("idle");
+  assert.equal(h.get("sensor-car").hidden, true);
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  assert.match(html, /Giro relativo de la IMU/);
+});
+
+function imuFrame(changes = {}) {
+  const sample = { boot_id: 91, origin_seq: 1, seq: 10, time_ms: 1000, age_ms: 15,
+    flags: 31, calibration: 2, fault: 0, yaw_mdeg: 90000, rate_mdps: 0, ...changes };
+  const payload = ["I1", ...Object.values(sample)].join(","); let crc = 0xffff;
+  for (const byte of Buffer.from(payload, "ascii")) {
+    crc ^= byte << 8;
+    for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0)) & 0xffff;
+  }
+  return `@${payload}*${crc.toString(16).padStart(4, "0")}\n`;
+}
+const zeroWaypoint = () => ({ allowed: true, fresh: true, commitAllowed: true, calls: 0, zeroed: false,
+  pose: { boot_id: 91, frame_seq: 1, wheel_diameter_um: 68000, track_um: 200000 } });
+function wheelLines(time = 1000, count = -1132) {
+  const value = lines(time);
+  value[0] = value[0].replace("LF=-1132", `LF=${count}`);
+  value[1] = value[1].replace("rpm_milli=0,0,0,0", "rpm_milli=100000,100000,100000,100000");
+  return value;
+}
+
+test("one local zero preserves raw wheel data, RPM, gains and freshness while repeated zeros use the current raw baseline", () => {
+  const waypoint = zeroWaypoint(), h = harness({ waypoint }); h.api.setMode("serial");
+  h.api.consume(imuFrame()); wheelLines().forEach(h.api.consume);
+  const raw = h.api.getRawState(), pid = h.captures.pid;
+  assert.equal(h.get("zero-reference").disabled, false);
+  assert.equal(h.api.zeroReferences(), true);
+  assert.equal(waypoint.zeroed, true);
+  assert.equal(h.get("lf-counts").textContent, "0");
+  assert.equal(h.get("lf-turns").textContent, "0.00");
+  assert.equal(h.get("imu-heading-error").textContent, "0°");
+  assert.equal(h.get("lf-rpm").textContent, "100.00");
+  assert.equal(h.captures.pid, pid);
+  assert.deepEqual(h.api.getRawState(), raw);
+  h.clock.now = 200;
+  h.api.consume(imuFrame({ seq: 11, time_ms: 1200, yaw_mdeg: 120000 }));
+  wheelLines(1200, -2264).forEach(h.api.consume);
+  assert.equal(h.get("lf-counts").textContent, "-1,132");
+  assert.equal(h.get("lf-turns").textContent, "1.00");
+  assert.equal(h.get("imu-heading-error").textContent, "+30°");
+  assert.equal(h.api.zeroReferences(), true);
+  assert.equal(h.get("lf-counts").textContent, "0");
+  h.clock.now = 400;
+  h.api.consume(imuFrame({ seq: 12, time_ms: 1400, yaw_mdeg: 130000 }));
+  wheelLines(1400, -3396).forEach(h.api.consume);
+  assert.equal(h.get("lf-turns").textContent, "1.00");
+  assert.equal(h.get("imu-heading-error").textContent, "+10°");
+});
+
+test("missing, stale or mismatched sources and a rejected map zero leave every local reference unchanged", () => {
+  const waypoint = zeroWaypoint(), h = harness({ waypoint });
+  assert.equal(h.api.zeroReferences(), false);
+  h.api.setMode("demo"); assert.equal(h.api.zeroReferences(), false);
+  h.api.setMode("serial"); wheelLines().forEach(h.api.consume);
+  assert.equal(h.api.zeroReferences(), false);
+  h.api.consume(imuFrame()); waypoint.allowed = false;
+  assert.equal(h.api.zeroReferences(), false); assert.equal(waypoint.calls, 0);
+  waypoint.allowed = true; waypoint.commitAllowed = false;
+  assert.equal(h.api.zeroReferences(), false);
+  assert.match(h.get("imu-heading-error").textContent, /90/);
+  assert.equal(h.get("lf-counts").textContent, "-1,132");
+  waypoint.commitAllowed = true; waypoint.pose.boot_id = 92;
+  assert.equal(h.api.zeroReferences(), false);
+  waypoint.pose.boot_id = 91;
+  h.advanceTo(485);
+  assert.equal(h.get("zero-reference").disabled, true);
+  assert.equal(h.api.zeroReferences(), false);
+  assert.equal(waypoint.zeroed, false);
+});
+
+test("transient wheel waiting preserves offsets, but metadata/source epochs and explicit disconnect clear them", () => {
+  const waypoint = zeroWaypoint(), h = harness({ waypoint }); h.api.connectEsp32();
+  const callbacks = h.captures.wireless, snapshot = time => ({ lines: wheelLines(time),
+    manual: { connected: false, ble_guard: false, permission: 0, stm_state: 0, faults: 0, ack_age: 10 } });
+  callbacks.onImu({ wire: imuFrame(), age_ms: 42 }, 0);
+  callbacks.onSnapshot(snapshot(1000), false);
+  assert.equal(h.api.zeroReferences(), true);
+  callbacks.onWaiting("Esperando ruedas");
+  assert.equal(h.get("imu-heading-error").textContent, "0°");
+  h.clock.now = 200;
+  callbacks.onImu({ wire: imuFrame({ seq: 11, time_ms: 1200, yaw_mdeg: 100000 }), age_ms: 42 }, 0);
+  const next = snapshot(1200); next.lines = wheelLines(1200, -2264);
+  callbacks.onSnapshot(next, false);
+  assert.equal(h.get("lf-turns").textContent, "1.00");
+  assert.equal(h.get("imu-heading-error").textContent, "+10°");
+  const changed = snapshot(1400); changed.lines[1] = changed.lines[1].replace("sign=-1,1,-1,1", "sign=1,1,-1,1");
+  callbacks.onSnapshot(changed, false);
+  assert.equal(waypoint.zeroed, false);
+  assert.match(h.get("imu-heading-error").textContent, /100/);
+  assert.equal(h.get("lf-counts").textContent, "-1,132");
+  h.api.setMode("idle");
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  assert.equal(h.get("zero-reference").disabled, true);
+});
+
+test("explicit I1 boot zero clears all local references while a transient null envelope preserves them", () => {
+  const waypoint = zeroWaypoint(), h = harness({ waypoint }); h.api.connectEsp32();
+  const callbacks = h.captures.wireless;
+  callbacks.onImu({ wire: imuFrame(), age_ms: 42 }, 0);
+  callbacks.onSnapshot({ lines: wheelLines(), manual: { connected: false, ble_guard: false,
+    permission: 0, stm_state: 0, faults: 0, ack_age: 10 } }, false);
+  assert.equal(h.api.zeroReferences(), true);
+  callbacks.onImu(null, 0);
+  assert.equal(waypoint.zeroed, true);
+  assert.equal(h.get("lf-counts").textContent, "0");
+  callbacks.onImu({ wire: imuFrame({ seq: 11, time_ms: 1010 }), age_ms: 42 }, 0);
+  assert.equal(h.get("imu-heading-error").textContent, "0°");
+  callbacks.onImu({ wire: imuFrame({ boot_id: 0, origin_seq: 0, seq: 12,
+    time_ms: 1020, flags: 15, yaw_mdeg: 0 }), age_ms: 42 }, 0);
+  assert.equal(waypoint.zeroed, false);
+  assert.equal(h.get("lf-counts").textContent, "-1,132");
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  callbacks.onImu({ wire: imuFrame({ seq: 13, time_ms: 1030, yaw_mdeg: 100000 }), age_ms: 42 }, 0);
+  assert.match(h.get("imu-heading-error").textContent, /100/);
+  assert.equal(h.get("lf-counts").textContent, "-1,132");
 });

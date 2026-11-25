@@ -279,6 +279,7 @@
           <button id="wifi" type="button" title="Abre el panel local después de conectarte a la red Wi-Fi del carrito">Wi-Fi del carrito</button>
           <button id="disconnect" type="button" disabled>Desconectar</button>
           <button id="demo" type="button">Demostración</button>
+          <button id="zero-reference" type="button" disabled title="Cero de vista de esta sesión: giro, posición y vueltas. Las rutas conservan sus coordenadas del STM32.">Poner referencias en cero</button>
         </div>
       </div>
       <nav class="view-tabs" role="tablist" aria-label="Apartados del hub">
@@ -381,14 +382,14 @@
         </section>
 
         <article class="imu" aria-labelledby="imu-title">
-          <h2 id="imu-title">Giro horizontal de la IMU</h2>
+          <h2 id="imu-title">Giro relativo de la IMU</h2>
           <div class="imu-scene">
             <svg class="imu-compass" viewBox="0 0 192 120" aria-hidden="true">
               <circle cx="96" cy="60" r="44" fill="#f8fafc" stroke="#d7e1ec"/>
               <path d="M52 60h88M96 16v88" fill="none" stroke="#9badbf" stroke-dasharray="3 3"/>
               <path d="M96 13v10" fill="none" stroke="#146452" stroke-width="2"/>
               <g fill="#52647a" font-size="9" text-anchor="middle">
-                <text x="96" y="9" fill="#146452" font-weight="700">0° objetivo</text>
+                <text x="96" y="9" fill="#146452" font-weight="700">0° origen</text>
                 <text x="38" y="63">−90°</text>
                 <text x="96" y="116">180°</text>
                 <text x="154" y="63">+90°</text>
@@ -400,7 +401,7 @@
             </svg>
           </div>
           <dl class="sensor-readings">
-            <div><dt>Desvío del objetivo</dt><dd id="imu-heading-error">—</dd></div>
+            <div><dt>Ángulo relativo</dt><dd id="imu-heading-error">—</dd></div>
             <div><dt>Sentido</dt><dd id="imu-direction">—</dd></div>
           </dl>
           <p class="sensor-status" id="sensor-status" role="status">En espera de datos de sensores</p>

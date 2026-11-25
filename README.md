@@ -34,6 +34,26 @@ La navegación entre apartados conserva la conexión USB. La demostración
 está identificada como datos simulados. Las lecturas que faltan o vencen
 se muestran con un guion.
 
+## IMU y cero de referencias
+
+El panel muestra el giro relativo del giroscopio Bosch BMI088 mediante
+tramas I1 con CRC, identificación de arranque/origen y vigencia independiente
+de las ruedas. Un giro positivo indica derecha; uno negativo, izquierda.
+No es rumbo magnético ni una fusión con la odometría. La calibración actual
+es provisional hasta fijar la IMU sobre una base estable.
+
+«Poner referencias en cero» fija el giro, la posición y las cuentas/vueltas
+actuales como cero de **esta sesión del navegador**. Requiere datos válidos
+y recientes de las cuatro ruedas, la posición y la IMU. No recalibra el
+sensor, cambia las ganancias, borra diagnósticos ni envía órdenes al vehículo.
+Las RPM continúan siendo medidas reales. Al cambiar el origen o el arranque
+de la fuente se descarta este cero local.
+
+El mapa aplica una traslación y rotación de vista. Los waypoints conservan
+sus coordenadas originales del STM32 al guardar, exportar o capturar con X;
+las ediciones en el nuevo sistema de vista se convierten a esas coordenadas.
+El cero pausa «Grabar X»; vuelve a habilitarlo para continuar la captura.
+
 El firmware `drv8871-rear-pair` informa tres lazos: LF, RF y Traseros
 (LB+RB). El PID trasero usa el promedio explícito de las dos velocidades;
 Telemetría conserva las cuatro ruedas por separado. La ganancia y la

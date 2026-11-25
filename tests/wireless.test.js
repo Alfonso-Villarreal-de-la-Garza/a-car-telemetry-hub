@@ -387,3 +387,23 @@ test("startup failure reports waiting immediately and stopping suppresses late r
   assert.equal(h.snapshots.length, 0);
   assert.equal(h.time.tasks.size, 0);
 });
+
+test("optional IMU reaches its independent callback over HTTP and WebSocket without wheel data", async () => {
+  const imu = { wire: "@I1,fixture*0000", age_ms: 42 }, records = [];
+  let resolveFetch;
+  const h = harness({ fetchImpl: () => new Promise(resolve => { resolveFetch = resolve; }) });
+  const connection = startWirelessTelemetry({ ...h.options, onImu: (...args) => records.push(args) });
+  await h.time.tick(100);
+  resolveFetch({ ok: false, json: async () => ({ schema: 1, imu, error: "waiting_for_stm32" }) });
+  await h.time.flush();
+  assert.deepEqual(records[0], [imu, 100]);
+  h.sockets[0].message({ schema: 1, imu, error: "waiting_for_stm32" });
+  assert.deepEqual(records[1], [imu, 0]);
+  h.sockets[0].message({ schema: 1, imu: null, error: "waiting_for_stm32" });
+  assert.deepEqual(records[2], [null, 0]);
+  h.sockets[0].message(sample());
+  assert.equal(records.length, 3); // Older firmware without imu remains compatible.
+  connection.stop();
+  h.sockets[0].message({ schema: 1, imu });
+  assert.equal(records.length, 3);
+});

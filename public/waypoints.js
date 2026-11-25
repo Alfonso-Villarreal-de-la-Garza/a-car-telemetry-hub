@@ -1,15 +1,41 @@
 import {
-  MAX_COORDINATE_METERS, MAX_ROUTE_FILE_BYTES, createRoute, validateRoute,
+  MAX_ROUTE_FILE_BYTES, createRoute, validateRoute,
   parseRoute, serializeRoute, routeLength, addPoint, movePoint, removePoint, reorderPoint,
 } from "./routes.js";
-import { NavigationRecorder } from "./navigation.js";
+import { NavigationRecorder, validatePose } from "./navigation.js";
 
 export const ROUTE_LIBRARY_KEY = "acar.routes.v1";
 export const ROUTE_DRAFT_KEY = "acar.route-draft.v1";
 const SVG = "http://www.w3.org/2000/svg";
 const MAX_SAVED_ROUTES = 32;
-const clamp = value => Math.max(-MAX_COORDINATE_METERS, Math.min(MAX_COORDINATE_METERS, value));
 const rounded = value => Math.round(value * 1000) / 1000 || 0;
+const normalizeHeading = value => ((value + 180) % 360 + 360) % 360 - 180;
+const withoutRoundoffZero = value => Math.abs(value) < 1e-12 ? 0 : value;
+
+// View coordinates never replace canonical route/P1/W1 coordinates. Raw
+// odometry can exceed route bounds, so displayed positions are not clamped.
+export function createViewReference(value) {
+  const pose = validatePose(value);
+  if (!pose?.valid) throw new Error("Se necesita una posición válida para fijar el cero de vista.");
+  return { x: pose.x_mm / 1000, y: pose.y_mm / 1000, heading: pose.heading_mdeg / 1000,
+    boot_id: pose.boot_id, frame_seq: pose.frame_seq,
+    wheel_diameter_um: pose.wheel_diameter_um, track_um: pose.track_um };
+}
+export function rawToView(point, reference) {
+  if (!reference) return { x: point.x, y: point.y };
+  const angle = reference.heading * Math.PI / 180, cosine = Math.cos(angle), sine = Math.sin(angle);
+  const x = point.x - reference.x, y = point.y - reference.y;
+  return { x: withoutRoundoffZero(cosine * x + sine * y), y: withoutRoundoffZero(-sine * x + cosine * y) };
+}
+export function viewToRaw(point, reference) {
+  if (!reference) return { x: point.x, y: point.y };
+  const angle = reference.heading * Math.PI / 180, cosine = Math.cos(angle), sine = Math.sin(angle);
+  return { x: reference.x + cosine * point.x - sine * point.y,
+    y: reference.y + sine * point.x + cosine * point.y };
+}
+export function rawHeadingToView(heading, reference) {
+  return normalizeHeading(heading - (reference?.heading || 0));
+}
 
 // A single scale in both directions preserves metric distances at any aspect.
 export function worldToScreen(point, view, size) {
@@ -44,7 +70,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   let view = { x: 0, y: 0, span: 10 }, size = { width: 600, height: 220 };
   let history = [], gesture = null, destroyed = false, revision = 0, importNumber = 0;
   const navigation = new NavigationRecorder();
-  let alignPending = false;
+  let alignPending = false, viewReference = null;
   const listeners = [], urls = new Set(), timers = new Set();
   const number = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 2 });
   const element = (tag, attributes = {}, text) => {
@@ -100,8 +126,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   canvas.append(svg);
   const selection = row("waypoint-selection");
   const pointSelect = element("select", { id: "wp-point", "aria-label": "Punto seleccionado" });
-  const x = element("input", { id: "wp-x", type: "number", step: ".01", min: -1000, max: 1000, "aria-label": "Coordenada X en metros" });
-  const y = element("input", { id: "wp-y", type: "number", step: ".01", min: -1000, max: 1000, "aria-label": "Coordenada Y en metros" });
+  const x = element("input", { id: "wp-x", type: "number", step: ".01", "aria-label": "Coordenada X de vista en metros" });
+  const y = element("input", { id: "wp-y", type: "number", step: ".01", "aria-label": "Coordenada Y de vista en metros" });
   const xLabel = element("label", { for: "wp-x" }, "X");
   const yLabel = element("label", { for: "wp-y" }, "Y");
   const apply = button("wp-apply", "Aplicar", "Aplicar coordenadas del punto");
@@ -194,6 +220,43 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const origin = route.frame.pose_origin;
     return Boolean(pose && origin && origin.boot_id === pose.boot_id && origin.frame_seq === pose.frame_seq);
   }
+  function displayedPoint(point) { return rawToView(point, viewReference); }
+  function displayedPoints() { return route.points.map(displayedPoint); }
+  function resetReference() {
+    const hadReference = viewReference !== null;
+    if (gesture?.kind === "point" && gesture.changed) { route = gesture.original; history.pop(); revision++; saveDraft(); }
+    if (gesture && svg.hasPointerCapture?.(gesture.pointer)) svg.releasePointerCapture(gesture.pointer);
+    gesture = null; importNumber++;
+    viewReference = null; navigation.pause(); alignPending = false;
+    render();
+    return hadReference;
+  }
+  function canZeroReference() {
+    const pose = navigation.currentPose(clock());
+    return Boolean(!destroyed && pose && (!route.points.length || sameOrigin(pose)));
+  }
+  function zeroReference() {
+    let nextReference, restoredRoute;
+    try {
+      const pose = navigation.currentPose(clock());
+      if (destroyed || !pose) throw new Error("Espera una posición vigente del carrito antes de fijar el cero.");
+      if (route.points.length && !sameOrigin(pose)) throw new Error("Alinea el origen de la ruta o vacía el borrador antes de fijar el cero.");
+      nextReference = createViewReference(pose);
+      restoredRoute = gesture?.kind === "point" && gesture.changed ? validateRoute(gesture.original, { allowDraft: true }) : route;
+      for (const point of restoredRoute.points) {
+        const displayed = rawToView(point, nextReference);
+        if (![displayed.x, displayed.y].every(Number.isFinite)) throw new Error("La ruta no permite fijar esta referencia.");
+      }
+    } catch (error) { return { ok: false, message: error.message || "No se pudo fijar el cero de vista." }; }
+    if (gesture?.kind === "point" && gesture.changed) { route = restoredRoute; history.pop(); }
+    if (gesture && svg.hasPointerCapture?.(gesture.pointer)) svg.releasePointerCapture(gesture.pointer);
+    gesture = null; importNumber++; revision++;
+    viewReference = nextReference; view = { x: 0, y: 0, span: 10 };
+    navigation.pause(); alignPending = false;
+    const notice = "Cero de vista fijado. Ruta y JSON conservan coordenadas originales; vuelve a habilitar Grabar X.";
+    render(); message(notice); saveDraft();
+    return { ok: true, message: notice };
+  }
   function renderNavigation() {
     const pose = navigation.currentPose(clock());
     record.disabled = !pose;
@@ -201,8 +264,9 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     record.setAttribute("aria-pressed", String(navigation.recording));
     align.hidden = !pose || !route.points.length || (sameOrigin(pose) && !alignPending);
     align.textContent = alignPending ? "Confirmar origen" : "Alinear origen";
+    const point = pose ? displayedPoint({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }) : null;
     poseCaption.textContent = pose
-      ? `Odometría · X ${number.format(pose.x_mm / 1000)} · Y ${number.format(pose.y_mm / 1000)} m · giro ${number.format(pose.heading_mdeg / 1000)}°${route.points.length && !sameOrigin(pose) ? " · origen sin alinear" : ""}`
+      ? `${viewReference ? "Vista relativa" : "Odometría"} · X ${number.format(point.x)} · Y ${number.format(point.y)} m · giro ${number.format(rawHeadingToView(pose.heading_mdeg / 1000, viewReference))}°${route.points.length && !sameOrigin(pose) ? " · origen sin alinear" : ""}`
       : "Sin posición vigente del carrito · X no graba";
   }
   function renderCar() {
@@ -216,12 +280,12 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
       carMarker.append(svgElement("circle", { cx: 0, cy: 0, r: 2, fill: "#fff" }));
       carLayer.append(carMarker);
     }
-    const point = worldToScreen({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }, view, size);
-    const transform = `translate(${point.x} ${point.y}) rotate(${-pose.heading_mdeg / 1000})`;
+    const point = worldToScreen(displayedPoint({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }), view, size);
+    const transform = `translate(${point.x} ${point.y}) rotate(${-rawHeadingToView(pose.heading_mdeg / 1000, viewReference)})`;
     if (transform !== carTransform) { carMarker.setAttribute("transform", transform); carTransform = transform; }
   }
   function renderMap() {
-    const snapshot = [route, view.x, view.y, view.span, size.width, size.height, selected, mode];
+    const snapshot = [route, viewReference, view.x, view.y, view.span, size.width, size.height, selected, mode];
     if (mapSnapshot && snapshot.every((value, index) => value === mapSnapshot[index])) { renderCar(); return; }
     mapSnapshot = snapshot;
     svg.setAttribute("viewBox", `0 0 ${size.width} ${size.height}`);
@@ -243,13 +307,13 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     if (origin.x >= 0 && origin.x <= size.width) grid.append(svgElement("line", { x1: origin.x, y1: 0, x2: origin.x, y2: size.height, stroke: "#9badbf", "stroke-width": 1.5 }));
     if (origin.y >= 0 && origin.y <= size.height) grid.append(svgElement("line", { x1: 0, y1: origin.y, x2: size.width, y2: origin.y, stroke: "#9badbf", "stroke-width": 1.5 }));
     const path = svgElement("polyline", { class: "waypoint-path", fill: "none", stroke: "#08735d", "stroke-width": 2.5,
-      points: route.points.map(point => { const p = worldToScreen(point, view, size); return `${p.x},${p.y}`; }).join(" "), "pointer-events": "none" });
+      points: displayedPoints().map(point => { const p = worldToScreen(point, view, size); return `${p.x},${p.y}`; }).join(" "), "pointer-events": "none" });
     const nodes = svgElement("g");
     route.points.forEach((point, index) => {
-      const p = worldToScreen(point, view, size);
+      const displayed = displayedPoint(point), p = worldToScreen(displayed, view, size);
       const node = svgElement("g", { class: "waypoint-node", "data-index": index,
         role: "button", "aria-pressed": String(index === selected),
-        "aria-label": `Punto ${index + 1}: X ${point.x}, Y ${point.y} metros`, tabindex: -1 });
+        "aria-label": `Punto ${index + 1}: X ${rounded(displayed.x)}, Y ${rounded(displayed.y)} metros de vista`, tabindex: -1 });
       node.append(svgElement("circle", { cx: p.x, cy: p.y, r: 15, fill: "transparent" }));
       node.append(svgElement("circle", { cx: p.x, cy: p.y, r: index === selected ? 9 : 7,
         fill: index === selected ? "#08735d" : "#fff", stroke: "#08735d", "stroke-width": 2 }));
@@ -257,7 +321,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
         "font-weight": 700, fill: index === selected ? "#fff" : "#08735d", "pointer-events": "none" }, index + 1));
       nodes.append(node);
     });
-    const frame = svgElement("text", { x: size.width - 7, y: 13, "text-anchor": "end", fill: "#52647a", "font-size": 10, "pointer-events": "none" }, "Mapa local · m");
+    const frame = svgElement("text", { x: size.width - 7, y: 13, "text-anchor": "end", fill: "#52647a", "font-size": 10, "pointer-events": "none" }, viewReference ? "Vista relativa · JSON original · m" : "Mapa local · m");
     svg.replaceChildren(grid, path, nodes, carLayer, frame);
     renderCar();
     svg.style.cursor = mode === "pan" ? "grab" : mode === "delete" ? "not-allowed" : mode === "move" ? "move" : "crosshair";
@@ -267,7 +331,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     pointSelect.replaceChildren(element("option", { value: -1 }, route.points.length ? "Selecciona punto" : "Sin puntos"));
     route.points.forEach((_, index) => pointSelect.append(element("option", { value: index }, `Punto ${index + 1}`)));
     pointSelect.value = String(selected);
-    const point = route.points[selected];
+    const point = route.points[selected] ? displayedPoint(route.points[selected]) : null;
     x.value = point ? String(rounded(point.x)) : ""; y.value = point ? String(rounded(point.y)) : "";
     for (const input of [x, y, apply, remove]) input.disabled = !point;
     earlier.disabled = !point || selected === 0;
@@ -288,7 +352,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const bounds = svg.getBoundingClientRect();
     const point = screenToWorld({ x: (event.clientX - bounds.left) * size.width / Math.max(1, bounds.width),
       y: (event.clientY - bounds.top) * size.height / Math.max(1, bounds.height) }, view, size);
-    return { x: rounded(clamp(point.x)), y: rounded(clamp(point.y)) };
+    return { x: rounded(point.x), y: rounded(point.y) };
   }
   function select(index) { selected = index; render(); }
   function deleteSelected() {
@@ -306,6 +370,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   }
   function navigationPoseResult(result, wasRecording) {
     if (["frame", "source", "geometry"].includes(result.kind)) {
+      resetReference();
       alignPending = false;
       if (wasRecording || (route.points.length && !sameOrigin(navigation.currentPose(clock())))) {
         message("Grabación X pausada: cambió la referencia, conexión o geometría. Comprueba el origen y vuelve a habilitar.", true);
@@ -350,6 +415,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     renderNavigation(); renderMap(); return result;
   }
   function onSourceDisconnect() {
+    resetReference();
     const wasRecording = navigation.disconnect(); alignPending = false;
     if (wasRecording) message("Grabación X pausada: conexión interrumpida. Vuelve a habilitar con posición vigente.", true);
     renderNavigation(); renderMap();
@@ -405,7 +471,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const saved = library.find(item => item.name === routes.value);
     if (!saved) throw new Error("Selecciona una ruta guardada.");
     selected = -1; commit(saved, `Ruta «${saved.name}» cargada como borrador.`);
-    view = fitViewport(route.points, size); renderMap();
+    view = fitViewport(displayedPoints(), size); renderMap();
   }));
   listen(importButton, "click", () => file.click());
   listen(file, "change", async () => {
@@ -420,7 +486,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
       const next = parseRoute(text);
       if (revision !== startingRevision || gesture?.kind === "point") throw new Error("La ruta cambió durante la lectura. Vuelve a importar el archivo.");
       selected = -1; commit(next, `Ruta «${next.name}» importada. Alinea el origen antes de usarla.`);
-      view = fitViewport(route.points, size); renderMap();
+      view = fitViewport(displayedPoints(), size); renderMap();
     } catch (error) { if (!destroyed && request === importNumber) message(error.message || "No se pudo importar el archivo.", true); }
   });
   listen(exportButton, "click", () => attempt(() => {
@@ -429,12 +495,12 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const anchor = element("a", { href: url, download: `${next.name.replace(/[^\p{L}\p{N}._-]+/gu, "_") || "ruta"}.json` });
     doc.body.append(anchor); anchor.click(); anchor.remove();
     const timer = setTimeout(() => { URL.revokeObjectURL(url); urls.delete(url); timers.delete(timer); }, 1000); timers.add(timer);
-    message("Archivo JSON exportado. La ruta no se ha activado en el carrito.");
+    message("JSON exportado en coordenadas originales. El cero de vista no cambia la ruta ni activa el carrito.");
   }));
   listen(pointSelect, "change", () => select(Number(pointSelect.value)));
   listen(apply, "click", () => attempt(() => {
     if (!x.value.trim() || !y.value.trim()) throw new Error("Introduce las dos coordenadas en metros.");
-    commit(movePoint(withName(), selected, { x: Number(x.value), y: Number(y.value) }), "Coordenadas actualizadas.");
+    commit(movePoint(withName(), selected, viewToRaw({ x: Number(x.value), y: Number(y.value) }, viewReference)), "Coordenadas actualizadas.");
   }));
   listen(remove, "click", () => attempt(deleteSelected));
   for (const [result, delta] of [[earlier, -1], [later, 1]]) listen(result, "click", () => attempt(() => {
@@ -448,11 +514,11 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   }));
   listen(clear, "click", () => attempt(() => { selected = -1; commit(createRoute(withName().name), "Borrador vaciado. Puedes deshacer el cambio."); }));
   const zoom = factor => {
-    const maximum = Math.max(4400, 2500 * size.width / Math.max(1, size.height));
+    const maximum = Math.max(4000000, 2500 * size.width / Math.max(1, size.height));
     view.span = Math.max(.25, Math.min(maximum, view.span * factor)); renderMap();
   };
   listen(zoomIn, "click", () => zoom(.75)); listen(zoomOut, "click", () => zoom(1 / .75));
-  listen(fit, "click", () => { view = fitViewport(route.points, size); renderMap(); });
+  listen(fit, "click", () => { view = fitViewport(displayedPoints(), size); renderMap(); });
   listen(center, "click", () => { view = { x: 0, y: 0, span: 10 }; renderMap(); });
   listen(svg, "pointerdown", event => {
     if (event.button !== 0 && event.button !== 1) return;
@@ -467,7 +533,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
       gesture = { kind: "point", pointer: event.pointerId, index, original: validateRoute(route, { allowDraft: true }),
         clientX: event.clientX, clientY: event.clientY, changed: false };
     } else if (mode === "add") {
-      attempt(() => { const next = addPoint(withName(), coordinates(event)); selected = next.points.length - 1; commit(next, `Punto ${selected + 1} añadido.`); });
+      attempt(() => { const next = addPoint(withName(), viewToRaw(coordinates(event), viewReference)); selected = next.points.length - 1; commit(next, `Punto ${selected + 1} añadido.`); });
       return;
     } else { message(mode === "delete" ? "Toca un punto para borrarlo." : "Selecciona un punto de la ruta."); return; }
     svg.setPointerCapture?.(event.pointerId);
@@ -477,13 +543,13 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     if (!gesture || gesture.pointer !== event.pointerId) return;
     if (gesture.kind === "pan") {
       const scale = size.width / view.span;
-      view.x = clamp(gesture.view.x - (event.clientX - gesture.clientX) / scale);
-      view.y = clamp(gesture.view.y + (event.clientY - gesture.clientY) / scale);
+      view.x = gesture.view.x - (event.clientX - gesture.clientX) / scale;
+      view.y = gesture.view.y + (event.clientY - gesture.clientY) / scale;
       renderMap(); return;
     }
     if (!gesture.changed && Math.hypot(event.clientX - gesture.clientX, event.clientY - gesture.clientY) < 3) return;
     attempt(() => {
-      const next = movePoint(route, gesture.index, point);
+      const next = movePoint(route, gesture.index, viewToRaw(point, viewReference));
       if (!gesture.changed) { remember(); gesture.changed = true; revision++; }
       route = next; selected = gesture.index; render();
     });
@@ -506,9 +572,9 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     if (event.key === "Escape") { selected = -1; render(); }
     const offsets = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
     if (selected >= 0 && offsets[event.key]) {
-      event.preventDefault(); const offset = offsets[event.key], point = route.points[selected], step = event.shiftKey ? .5 : .05;
-      attempt(() => commit(movePoint(withName(), selected, { x: rounded(clamp(point.x + offset[0] * step)),
-        y: rounded(clamp(point.y + offset[1] * step)) }), "Punto desplazado con el teclado."));
+      event.preventDefault(); const offset = offsets[event.key], point = displayedPoint(route.points[selected]), step = event.shiftKey ? .5 : .05;
+      attempt(() => commit(movePoint(withName(), selected, viewToRaw({ x: rounded(point.x + offset[0] * step),
+        y: rounded(point.y + offset[1] * step) }, viewReference)), "Punto desplazado con el teclado."));
     }
   });
   readLibrary(); draft(); name.value = route.name;
@@ -524,6 +590,10 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   return {
     resize,
     getRoute: () => validateRoute(route, { allowDraft: true }),
+    getCurrentRawPose: () => navigation.currentPose(clock()),
+    canZeroReference,
+    zeroReference,
+    resetReference,
     acceptPose,
     acceptCapture,
     acceptNavigation,

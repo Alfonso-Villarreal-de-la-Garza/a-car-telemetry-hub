@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --port 8766",
-    "check": "node --check public/app.js && node --check public/telemetry.js && node --check public/pid.js && node --check public/wireless.js && node --check public/diagnostics.js && node --check public/routes.js && node --check public/navigation.js && node --check public/waypoints.js",
+    "check": "node --check public/app.js && node --check public/telemetry.js && node --check public/pid.js && node --check public/wireless.js && node --check public/diagnostics.js && node --check public/routes.js && node --check public/navigation.js && node --check public/waypoints.js && node --check public/imu.js",
     "test": "node --test",
     "deploy": "wrangler deploy"
   },

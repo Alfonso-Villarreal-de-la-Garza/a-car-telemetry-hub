@@ -1,6 +1,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { worldToScreen, screenToWorld, fitViewport } from "../public/waypoints.js";
+import { worldToScreen, screenToWorld, fitViewport, createViewReference, rawToView,
+  viewToRaw, rawHeadingToView, mountWaypointEditor, ROUTE_DRAFT_KEY, ROUTE_LIBRARY_KEY } from "../public/waypoints.js";
+import { createRoute, serializeRoute, parseRoute } from "../public/routes.js";
+
+const pose = (changes = {}) => ({ boot_id: 31, frame_seq: 2, seq: 10, time_ms: 1000,
+  valid: 1, x_mm: 1000, y_mm: 2000, heading_mdeg: 90000,
+  wheel_diameter_um: 68000, track_um: 200000, ...changes });
+const near = (actual, expected) => {
+  for (const key of Object.keys(expected)) assert.ok(Math.abs(actual[key] - expected[key]) < 1e-8, `${key}: ${actual[key]} != ${expected[key]}`);
+};
+
+// Run the actual editor using a small DOM/event surface, without a browser,
+// transport, vehicle or mocked navigation/route algorithms.
+function editorHarness(initial = null) {
+  const elements = new Map(), data = new Map(); let now = 0;
+  class Element {
+    children = []; attributes = {}; dataset = {}; style = {}; value = ""; textContent = "";
+    disabled = false; hidden = false; handlers = new Map(); classList = { add() {} }; captures = new Set();
+    setAttribute(key, value) { this.attributes[key] = String(value); if (key === "id") elements.set(value, this); if (key === "value") this.value = String(value); }
+    getAttribute(key) { return this.attributes[key]; }
+    append(...children) { for (const child of children) { child.parentNode = this; child.removed = false; this.children.push(child); } }
+    replaceChildren(...children) { this.children = []; this.append(...children); }
+    addEventListener(name, callback) { this.handlers.set(name, callback); }
+    removeEventListener(name) { this.handlers.delete(name); }
+    emit(name, event = {}) { return this.handlers.get(name)?.({ preventDefault() {}, target: this, ...event }); }
+    click() { if (!this.disabled) return this.emit("click"); }
+    remove() { this.removed = true; if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(node => node !== this); }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 600, height: 220 }; }
+    closest(selector) { return selector === "[data-index]" && this.attributes["data-index"] !== undefined ? this : null; }
+    focus() {}
+    setPointerCapture(id) { this.captures.add(id); }
+    hasPointerCapture(id) { return this.captures.has(id); }
+    releasePointerCapture(id) { this.captures.delete(id); }
+  }
+  const document = { createElement: () => new Element(), createElementNS: () => new Element(), body: new Element() };
+  const container = new Element(); container.ownerDocument = document;
+  const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
+  if (initial) data.set(ROUTE_DRAFT_KEY, serializeRoute(initial, { allowDraft: true }));
+  const savedListeners = [globalThis.addEventListener, globalThis.removeEventListener];
+  globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
+  const editor = mountWaypointEditor(container, { storage, clock: () => now });
+  return { editor, data, get: id => elements.get(id), now(value) { now = value; },
+    destroy() { editor.destroy(); [globalThis.addEventListener, globalThis.removeEventListener] = savedListeners; } };
+}
 
 test("metric map uses equal X/Y scale with positive Y upwards", () => {
   const size = { width: 600, height: 200 }, view = { x: 0, y: 0, span: 10 };
@@ -40,4 +83,164 @@ test("empty and single point routes keep usable bounded views", () => {
   assert.deepEqual(fitViewport([], { width: 600, height: 200 }), { x: 0, y: 0, span: 10 });
   const view = fitViewport([{ x: 17, y: -9 }], { width: 600, height: 200 });
   assert.deepEqual(view, { x: 17, y: -9, span: 2 });
+});
+
+test("view zero translates and rotates raw poses without changing their canonical data", () => {
+  const raw = pose(), reference = createViewReference(raw);
+  near(rawToView({ x: 1, y: 2 }, reference), { x: 0, y: 0 });
+  near(rawToView({ x: 1, y: 3 }, reference), { x: 1, y: 0 });
+  near(viewToRaw({ x: 2, y: -1 }, reference), { x: 2, y: 4 });
+  assert.equal(rawHeadingToView(90, reference), 0);
+  assert.equal(rawHeadingToView(-90, reference), -180);
+  assert.deepEqual(raw, pose());
+  for (const heading_mdeg of [-180000, -135000, -90000, 0, 45000, 90000, 180000]) {
+    const frame = createViewReference(pose({ x_mm: -7000, y_mm: 4500, heading_mdeg }));
+    for (const point of [{ x: -1000, y: 1000 }, { x: 1, y: 2 }, { x: 999, y: 400 }]) near(viewToRaw(rawToView(point, frame), frame), point);
+  }
+  const distant = createViewReference(pose({ x_mm: 1000000000, y_mm: -1000000000 }));
+  const outsideView = rawToView({ x: 1000, y: -1000 }, distant);
+  assert.ok(Math.abs(outsideView.x) > 1000 || Math.abs(outsideView.y) > 1000);
+  near(viewToRaw(outsideView, distant), { x: 1000, y: -1000 });
+  assert.throws(() => createViewReference(pose({ valid: 0 })), /posición válida/);
+});
+
+function boundRoute() {
+  const route = createRoute(); route.frame.pose_origin = { boot_id: 31, frame_seq: 2 };
+  route.points = [{ x: 1, y: 2 }, { x: 1, y: 3 }]; return route;
+}
+
+test("mounted zero is fresh-only, pauses X, preserves saved JSON and applies inverse edits", () => {
+  const route = boundRoute(), h = editorHarness(route);
+  try {
+    assert.equal(h.editor.canZeroReference(), false);
+    const before = JSON.stringify(h.editor.getRoute());
+    assert.equal(h.editor.zeroReference().ok, false);
+    assert.equal(JSON.stringify(h.editor.getRoute()), before);
+    h.editor.acceptPose(pose());
+    h.get("wp-save").click(); const saved = h.data.get(ROUTE_LIBRARY_KEY);
+    h.get("wp-record").click();
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "true");
+    assert.equal(h.editor.canZeroReference(), true);
+    assert.equal(h.editor.zeroReference().ok, true);
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0 m · giro 0°/);
+    assert.deepEqual(h.editor.getCurrentRawPose(), pose());
+    assert.equal(JSON.stringify(h.editor.getRoute()), before);
+    assert.equal(h.data.get(ROUTE_LIBRARY_KEY), saved);
+    assert.deepEqual(parseRoute(serializeRoute(h.editor.getRoute())), route);
+    assert.equal(h.get("wp-x").value, "1"); assert.equal(h.get("wp-y").value, "0");
+    h.get("wp-x").value = "2"; h.get("wp-y").value = "0"; h.get("wp-apply").click();
+    near(h.editor.getRoute().points[1], { x: 1, y: 4 });
+    h.get("wp-map").emit("keydown", { key: "ArrowUp" });
+    near(h.editor.getRoute().points[1], { x: .95, y: 4 });
+    h.get("wp-undo").click(); near(h.editor.getRoute().points[1], { x: 1, y: 4 });
+    assert.match(h.get("wp-pose").textContent, /Vista relativa/);
+    h.get("wp-map").emit("pointerdown", { button: 0, clientX: 300, clientY: 170, pointerId: 1 });
+    near(h.editor.getRoute().points.at(-1), { x: 2, y: 2 });
+    const canonical = JSON.stringify(h.editor.getRoute());
+    h.get("wp-x").value = "1000000"; h.get("wp-y").value = "1000000"; h.get("wp-apply").click();
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+    assert.match(h.get("wp-status").textContent, /coordenadas/);
+    h.now(500); assert.equal(h.editor.canZeroReference(), false);
+    assert.equal(h.editor.zeroReference().ok, false);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+  } finally { h.destroy(); }
+});
+
+test("repeated view zeros use raw pose and Xbox captures keep raw positions through save/load/reload", () => {
+  const h = editorHarness(boundRoute()); let persisted;
+  try {
+    h.editor.acceptPose(pose()); assert.equal(h.editor.zeroReference().ok, true);
+    h.editor.acceptPose(pose({ seq: 11, time_ms: 1100, x_mm: 2000, y_mm: 3000, heading_mdeg: 180000 }));
+    assert.equal(h.editor.zeroReference().ok, true);
+    assert.match(h.get("wp-pose").textContent, /X 0 · Y 0 m · giro 0°/);
+    h.get("wp-record").click();
+    h.editor.acceptPose(pose({ seq: 12, time_ms: 1200, x_mm: 3000, y_mm: 4000, heading_mdeg: -90000 }));
+    h.editor.acceptCapture({ session: 7, seq: 1, pressed_ms: 1300, accepted: 1, reason: 0,
+      boot_id: 31, frame_seq: 2, pose_seq: 12, pose_ms: 1200, x_mm: 3000, y_mm: 4000, heading_mdeg: -90000, pose_age_ms: 10 });
+    assert.deepEqual(h.editor.getRoute().points.at(-1), { x: 3, y: 4 });
+    assert.match(h.get("wp-pose").textContent, /X -1 · Y -1 m · giro 90°/);
+    h.get("wp-save").click(); persisted = h.data.get(ROUTE_DRAFT_KEY);
+    h.get("wp-clear").click(); h.get("wp-routes").value = "Ruta 1"; h.get("wp-routes").emit("change"); h.get("wp-load").click();
+    assert.deepEqual(h.editor.getRoute().points.at(-1), { x: 3, y: 4 });
+    assert.match(h.get("wp-pose").textContent, /Vista relativa/);
+  } finally { h.destroy(); }
+  const reloaded = editorHarness(parseRoute(persisted));
+  try {
+    reloaded.editor.acceptPose(pose());
+    assert.match(reloaded.get("wp-pose").textContent, /Odometría · X 1 · Y 2 m · giro 90°/);
+    assert.deepEqual(reloaded.editor.getRoute().points.at(-1), { x: 3, y: 4 });
+  } finally { reloaded.destroy(); }
+});
+
+test("source, geometry, frame and disconnect discard view zero without rebinding an old route", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    h.editor.acceptPose(pose()); h.editor.zeroReference();
+    h.editor.acceptPose("bad P1");
+    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0 m · giro 0°/);
+    assert.equal(h.editor.canZeroReference(), true);
+    h.editor.acceptPose(pose({ seq: 11, time_ms: 1100 }), 0, { source: "wifi" });
+    assert.match(h.get("wp-pose").textContent, /Odometría · X 1 · Y 2/);
+    h.editor.zeroReference();
+    h.editor.acceptPose(pose({ seq: 12, time_ms: 1200, wheel_diameter_um: 70000 }), 0, { source: "wifi" });
+    assert.match(h.get("wp-pose").textContent, /Odometría/);
+    h.editor.zeroReference();
+    h.editor.acceptPose(pose({ frame_seq: 3, seq: 13, time_ms: 1300 }), 0, { source: "wifi" });
+    assert.match(h.get("wp-pose").textContent, /origen sin alinear/);
+    const before = JSON.stringify(h.editor.getRoute());
+    assert.equal(h.editor.canZeroReference(), false); assert.equal(h.editor.zeroReference().ok, false);
+    assert.equal(JSON.stringify(h.editor.getRoute()), before);
+    h.get("wp-align").click(); h.get("wp-align").click();
+    assert.equal(h.editor.zeroReference().ok, true);
+    h.editor.onSourceDisconnect();
+    assert.equal(h.editor.getCurrentRawPose(), null);
+    h.editor.acceptPose(pose({ frame_seq: 3, seq: 14, time_ms: 1400 }), 0, { source: "wifi" });
+    assert.match(h.get("wp-pose").textContent, /Odometría/);
+    assert.equal(h.editor.resetReference(), false);
+    h.editor.zeroReference(); assert.equal(h.editor.resetReference(), true);
+    assert.equal(h.get("wp-x").value, "1"); assert.equal(h.get("wp-y").value, "3");
+    const beforeApply = h.editor.getRoute(); h.get("wp-apply").click();
+    assert.deepEqual(h.editor.getRoute(), beforeApply);
+  } finally { h.destroy(); }
+});
+
+test("zero cancels a partial drag and pending import without corrupting undo history", async () => {
+  const h = editorHarness(boundRoute());
+  try {
+    h.editor.acceptPose(pose());
+    const node = h.get("wp-map").children[2].children[1];
+    h.get("wp-map").emit("pointerdown", { button: 0, target: node, clientX: 360, clientY: 0, pointerId: 4 });
+    h.get("wp-map").emit("pointermove", { clientX: 420, clientY: 90, pointerId: 4 });
+    assert.notDeepEqual(h.editor.getRoute(), boundRoute());
+    assert.equal(h.editor.zeroReference().ok, true);
+    assert.deepEqual(h.editor.getRoute(), boundRoute());
+    assert.equal(h.get("wp-undo").disabled, true);
+    let finish;
+    h.get("wp-file").files = [{ size: 20, text: () => new Promise(resolve => { finish = resolve; }) }];
+    const pending = h.get("wp-file").emit("change");
+    h.editor.zeroReference(); finish(serializeRoute({ ...boundRoute(), name: "Imported" })); await pending;
+    assert.equal(h.editor.getRoute().name, "Ruta 1");
+  } finally { h.destroy(); }
+});
+
+test("transient absent, malformed and expired poses hide data without clearing a valid view reference", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    h.editor.acceptPose(pose()); h.editor.zeroReference();
+    h.editor.acceptPose("invalid");
+    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
+    h.editor.acceptNavigation({ pose: null, events: [] });
+    assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
+    h.editor.acceptPose(pose({ seq: 11, time_ms: 1100 }));
+    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
+    h.now(600); h.editor.acceptPose("invalid");
+    assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
+    h.editor.acceptPose(pose({ seq: 12, time_ms: 1200 }));
+    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
+    h.editor.acceptNavigation({ pose: "malformed", pose_age_ms: 0, events: [] });
+    h.editor.acceptPose(pose({ seq: 13, time_ms: 1300 }));
+    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
+    assert.deepEqual(h.editor.getRoute(), boundRoute());
+  } finally { h.destroy(); }
 });

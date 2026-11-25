@@ -3,6 +3,7 @@ import { mountPidView, updatePidView, clearPidView } from "./pid.js";
 import { directWifiUrl, startWirelessTelemetry, wirelessManualCaption } from "./wireless.js";
 import { DiagnosticHistory, diagnosticCaption, diagnosticWheelNames, parseDiagnostic, parseDiagnosticFrame } from "./diagnostics.js";
 import { mountWaypointEditor } from "./waypoints.js";
+import { ImuTracker } from "./imu.js";
 
 mountPidView(document.getElementById("pid-view"));
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
@@ -24,6 +25,8 @@ const disconnect = byId("disconnect");
 const demo = byId("demo");
 const wifi = byId("wifi");
 const status = byId("status");
+const zeroReferenceButton = byId("zero-reference");
+const zeroReferenceHint = "Cero de vista de esta sesión: giro, posición y vueltas. Las rutas conservan sus coordenadas del STM32.";
 const car = byId("sensor-car");
 const ultrasonicCone = byId("ultrasonic-cone");
 const imuHeadingError = byId("imu-heading-error");
@@ -53,9 +56,15 @@ let demoTimer = null;
 let stopped = false;
 let staleTimer = null;
 let sensorTimer = null;
+let imuTimer = null, legacyImuTimer = null;
+let currentFront = "na", legacyHeading = null;
+const imu = new ImuTracker();
 let controlExpected = false;
 let pendingControlFrame = null;
 let lastControl = null;
+let lastWheelSnapshot = null, wheelReference = null;
+const wheelReferenceMaxAgeMs = 500;
+const sequenceNewer = (value, before) => value !== before && ((value - before) >>> 0) < 0x80000000;
 let pidTimer = null;
 const diagnosticHistory = new DiagnosticHistory();
 let diagnosticReceivedAt = null;
@@ -165,6 +174,7 @@ function renderDiagnostics() {
 function consumeDiagnostic(record, source, boot = null) {
   const parsed = parseDiagnostic(record);
   if (!parsed) return;
+  if (wheelReference && parsed.boot_id && parsed.boot_id !== wheelReference.boot_id) resetLocalReferences();
   diagnosticHistory.accept(parsed, source);
   diagnosticReceivedAt = performance.now();
   diagnosticObservedAt = new Date().toISOString();
@@ -218,14 +228,41 @@ function renderSensors(frame) {
   ultrasonicCone.classList.toggle("has-echo", typeof front === "number");
   ultrasonic.textContent = typeof front === "number" ? `${decimal.format(front)} cm`
     : front === "noecho" ? "Sin eco" : "—";
-  sensorStatus.textContent = frame
+  sensorStatus.textContent = frame?.status ?? (frame
     ? (mode === "demo" ? "Datos simulados" : "Telemetría del vehículo")
-    : "En espera de datos de sensores";
+    : "En espera de datos de sensores");
+}
+
+function renderCurrentSensors() {
+  const view = imu.authoritative ? imu.view(performance.now()) : {
+    headingError: legacyHeading,
+    status: legacyHeading === null ? "En espera de la IMU" : mode === "demo" ? "Datos simulados" : "Giro relativo de la IMU · formato anterior",
+  };
+  renderSensors({ ...view, front: currentFront });
+  updateZeroReferenceButton();
 }
 
 function clearSensors() {
   clearTimeout(sensorTimer);
-  renderSensors(null);
+  currentFront = "na";
+  renderCurrentSensors();
+}
+
+function clearAllSensors() {
+  clearTimeout(imuTimer); clearTimeout(legacyImuTimer);
+  imu.disconnect(); legacyHeading = null;
+  clearSensors();
+}
+
+function consumeImu(value, deliveryAgeMs = 0, envelope = false) {
+  const now = performance.now();
+  const result = envelope ? imu.acceptEnvelope(value, now, { deliveryAgeMs }) : imu.accept(value, now);
+  if (result.kind === "invalid" || result.kind === "replay") return;
+  checkReferenceEpoch();
+  if (imu.authoritative) { clearTimeout(legacyImuTimer); legacyHeading = null; }
+  clearTimeout(imuTimer);
+  renderCurrentSensors();
+  if (imu.fresh(now)) imuTimer = setTimeout(renderCurrentSensors, Math.max(0, imu.expiresAt - now));
 }
 
 function setStatus(message, state = "idle") {
@@ -237,6 +274,8 @@ function setMode(next) {
   if (next !== mode) {
     diagnosticReceivedAt = null;
     waypointEditor.onSourceDisconnect();
+    resetLocalReferences(); lastWheelSnapshot = null;
+    clearAllSensors();
   }
   mode = next;
   diagnosticTransport = mode === "serial" ? "usb" : mode === "esp32" ? "polling" : mode === "demo" ? "demo" : "none";
@@ -245,7 +284,84 @@ function setMode(next) {
   wifi.disabled = mode !== "idle";
   disconnect.disabled = mode === "idle" || mode === "opening" || mode === "closing";
   renderDiagnostics();
+  updateZeroReferenceButton();
 }
+
+function wheelSignature(control) {
+  return channels.map(channel => `${control.readings[channel].countsPerTurn}:${control.readings[channel].sign}`).join("|");
+}
+
+function displayedCount(raw, channel) {
+  const count = raw - (wheelReference?.counts[channel] ?? 0);
+  return Number.isSafeInteger(count) ? count : null;
+}
+
+function renderWheelPositions() {
+  if (!lastWheelSnapshot || !lastControl) return;
+  for (const channel of channels) {
+    const count = displayedCount(lastWheelSnapshot.frame.readings[channel].counts, channel);
+    const reading = lastWheelSnapshot.control.readings[channel];
+    displays[channel].counts.textContent = count === null ? "—" : integer.format(count);
+    displays[channel].turns.textContent = count === null ? "—" : decimal.format(count * reading.sign / reading.countsPerTurn || 0);
+  }
+}
+
+function resetLocalReferences() {
+  wheelReference = null; imu.resetReference();
+  waypointEditor.resetReference?.();
+  renderWheelPositions();
+  renderCurrentSensors();
+}
+
+function checkReferenceEpoch() {
+  if (!wheelReference) return;
+  const pose = waypointEditor.getCurrentRawPose?.(), observation = imu.observation;
+  if (wheelReference.mode !== mode || wheelReference.imu_source !== imu.source ||
+      (pose && (pose.boot_id !== wheelReference.boot_id || pose.frame_seq !== wheelReference.frame_seq ||
+      pose.wheel_diameter_um !== wheelReference.wheel_diameter_um || pose.track_um !== wheelReference.track_um)) ||
+      (observation && (observation.boot_id !== wheelReference.boot_id || observation.origin_seq !== wheelReference.imu_origin_seq))) {
+    resetLocalReferences();
+  }
+}
+
+function referenceProblem(now = performance.now()) {
+  if (mode !== "serial" && mode !== "esp32") return "Conecta datos reales del carrito.";
+  if (!lastWheelSnapshot || !lastControl || !Number.isInteger(lastControl.time) || previous?.time !== lastControl.time || lastControl.valid !== 15 ||
+      now - lastWheelSnapshot.receivedAt >= wheelReferenceMaxAgeMs || now < lastWheelSnapshot.receivedAt) return "Espera las cuatro lecturas recientes de las ruedas.";
+  if (!imu.canZeroReference(now)) return "Espera una IMU calibrada con un ángulo válido y reciente.";
+  const pose = waypointEditor.getCurrentRawPose?.(), view = imu.view(now);
+  if (!pose || pose.boot_id !== view.boot_id || pose.boot_id !== lastWheelSnapshot.boot_id ||
+      pose.frame_seq !== lastWheelSnapshot.frame_seq || !waypointEditor.canZeroReference?.()) return "Espera posición reciente y alinea el origen de la ruta.";
+  // These two timestamps share the STM32 clock; view.age_ms already includes
+  // source, transport and browser age, with no ESP/browser clock subtraction.
+  const wheelAge = view.age_ms + ((view.time_ms - lastControl.time) | 0);
+  if (wheelAge < 0 || wheelAge >= wheelReferenceMaxAgeMs) return "Espera las cuatro lecturas recientes de las ruedas.";
+  return null;
+}
+
+function updateZeroReferenceButton() {
+  const problem = referenceProblem();
+  zeroReferenceButton.disabled = problem !== null;
+  zeroReferenceButton.title = `${zeroReferenceHint}${problem ? ` ${problem}` : ""}`;
+}
+
+function zeroReferences() {
+  const now = performance.now(), problem = referenceProblem(now);
+  if (problem) { setStatus(problem, "waiting"); return false; }
+  const pose = waypointEditor.getCurrentRawPose(), result = waypointEditor.zeroReference();
+  if (!result.ok) { setStatus(result.message, "waiting"); return false; }
+  // All commits are synchronous after the same freshness/epoch checks.
+  imu.zeroReference(now);
+  wheelReference = { mode, boot_id: pose.boot_id, frame_seq: pose.frame_seq,
+    wheel_diameter_um: pose.wheel_diameter_um, track_um: pose.track_um,
+    imu_origin_seq: imu.view(now).origin_seq, imu_source: imu.source, signature: wheelSignature(lastControl),
+    counts: Object.fromEntries(channels.map(channel => [channel, lastWheelSnapshot.frame.readings[channel].counts])) };
+  renderWheelPositions(); renderCurrentSensors();
+  setStatus("Referencias locales en cero · RPM y rutas conservan sus datos originales", "live");
+  return true;
+}
+zeroReferenceButton.addEventListener("click", zeroReferences);
+setInterval(updateZeroReferenceButton, 100);
 
 function clearReadings() {
   // Wheel telemetry and navigation have independent freshness deadlines.
@@ -263,6 +379,7 @@ function clearReadings() {
     speed.setAttribute("aria-valuetext", "Velocidad sin datos");
   }
   renderDiagnostics();
+  updateZeroReferenceButton();
 }
 
 function renderSpeed(display, rpm) {
@@ -279,24 +396,34 @@ function consumeControl(frame) {
   if (!pendingControlFrame) return;
   lastControl = { ...frame, time: pendingControlFrame.time };
   diagnosticTelemetryAt = performance.now();
+  if (wheelReference && wheelSignature(lastControl) !== wheelReference.signature) resetLocalReferences();
+  if (lastWheelSnapshot && lastControl.time !== lastWheelSnapshot.frame.time &&
+      !sequenceNewer(lastControl.time, lastWheelSnapshot.frame.time)) resetLocalReferences();
+  const receivedAt = lastWheelSnapshot?.frame.time === lastControl.time ? lastWheelSnapshot.receivedAt : diagnosticTelemetryAt;
+  const pose = waypointEditor.getCurrentRawPose?.();
+  lastWheelSnapshot = { frame: pendingControlFrame, control: lastControl, receivedAt,
+    boot_id: pose?.boot_id ?? null, frame_seq: pose?.frame_seq ?? null };
+  renderWheelPositions();
   for (const channel of channels) {
     const reading = frame.readings[channel];
-    const display = displays[channel];
-    display.turns.textContent = reading.countsPerTurn > 0
-      ? decimal.format(pendingControlFrame.readings[channel].counts * reading.sign / reading.countsPerTurn)
-      : "—";
-    renderSpeed(display, reading.rpm);
+    renderSpeed(displays[channel], reading.rpm);
   }
   pendingControlFrame = null;
   const states = ["Desarmado", "Preparando drivers", "Motores activos", "Falla de motores"];
   const details = frame.faults ? ` · fallas 0x${frame.faults.toString(16).toUpperCase()}` : "";
   setStatus(`${states[frame.state]}${details}`, frame.state === 3 || frame.faults ? "error" : "live");
   renderDiagnostics();
+  updateZeroReferenceButton();
 }
 
 function consume(line) {
+  if (line.startsWith("@I1,")) {
+    consumeImu(line);
+    return;
+  }
   if (line.startsWith("@P1,")) {
     waypointEditor.acceptPose(line);
+    checkReferenceEpoch(); updateZeroReferenceButton();
     return;
   }
   if (line.startsWith("@W1,")) {
@@ -336,9 +463,15 @@ function consume(line) {
   }
   const sensors = parseSensorFrame(line);
   if (sensors) {
-    renderSensors(sensors);
+    currentFront = sensors.front;
     clearTimeout(sensorTimer);
     if (mode !== "demo") sensorTimer = setTimeout(clearSensors, 2000);
+    if (!imu.authoritative) {
+      legacyHeading = sensors.headingError;
+      clearTimeout(legacyImuTimer);
+      if (mode !== "demo") legacyImuTimer = setTimeout(() => { legacyHeading = null; renderCurrentSensors(); }, 2000);
+    }
+    renderCurrentSensors();
     return;
   }
   const control = parseControlFrame(line);
@@ -352,9 +485,10 @@ function consume(line) {
     const reading = frame.readings[channel];
     const display = displays[channel];
     const rpm = controlExpected ? null : rpmBetween(previous, frame, channel);
-    display.turns.textContent = controlExpected ? "—" : decimal.format(reading.counts / countsPerTurn);
+    const count = displayedCount(reading.counts, channel);
+    display.turns.textContent = controlExpected || count === null ? "—" : decimal.format(count / countsPerTurn);
     renderSpeed(display, rpm);
-    display.counts.textContent = integer.format(reading.counts);
+    display.counts.textContent = count === null ? "—" : integer.format(count);
     display.ab.textContent = reading.ab;
     display.errors.textContent = integer.format(reading.errors);
   }
@@ -427,6 +561,7 @@ function connectEsp32() {
   wireless = startWirelessTelemetry({
     onSnapshot(snapshot, reset) {
       if (reset) {
+        resetLocalReferences(); lastWheelSnapshot = null;
         clearReadings();
         clearSensors();
       }
@@ -441,7 +576,8 @@ function connectEsp32() {
       setStatus(message, "waiting");
     },
     onDiagnostic(record, boot) { consumeDiagnostic(record, "wifi", boot); },
-    onNavigation(value, deliveryAgeMs) { waypointEditor.acceptNavigation(value, { source: "wifi", deliveryAgeMs }); },
+    onNavigation(value, deliveryAgeMs) { waypointEditor.acceptNavigation(value, { source: "wifi", deliveryAgeMs }); checkReferenceEpoch(); updateZeroReferenceButton(); },
+    onImu(value, deliveryAgeMs) { consumeImu(value, deliveryAgeMs, true); },
     onNetwork(value) { diagnosticNetwork = readNetwork(value); renderDiagnostics(); },
     onTransport(value) { diagnosticTransport = value; renderDiagnostics(); },
   });
