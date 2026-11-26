@@ -5,6 +5,11 @@ arquitectura, inicio sin internet, referencias, pruebas, evidencia y pendientes.
 La revisión actual aceptada se usa en localhost con receptor ESP-NOW por USB;
 la versión publicada en https://hub.kimi3d.com no debe suponerse idéntica.
 
+La ampliación de banco posterior incorpora
+[puntos LiDAR en vivo por USB](docs/LIDAR_USB_LIVE.md), con escaneos de
+sesenta segundos en el perfil que bloquea los motores. La etiqueta del
+respaldo anterior permanece intacta.
+
 Odometría presenta el carrito completo, su posición X/Y de la pose P1 del
 STM32, giro relativo de la IMU, velocidad estimada y estado de control.
 Navegación reúne las
@@ -30,7 +35,10 @@ no requiere instalar paquetes ni ejecutar Wrangler.
 schema 1. La cabecera identifica esa fuente como «ESP-NOW · USB». Las líneas
 JSON se limitan a 4352 bytes y la fragmentación del puerto tiene un búfer
 acotado de 4608; el formato anterior de ST-LINK conserva su límite de 512.
-No se envían órdenes al receptor ni al vehículo desde la adquisición.
+La adquisición habitual no envía órdenes al receptor ni al vehículo.
+La vista LiDAR de banco añade únicamente `LIDAR LIVE`/`LIDAR STOP` sobre
+USB directo, con identidad reciente del diagnóstico de motores bloqueados;
+no habilita motores ni cambia ganancias.
 
 La estimación de antigüedad de transporte del receptor se suma a la de cada dato.
 No mide esperas adicionales dentro del USB o del navegador. Las

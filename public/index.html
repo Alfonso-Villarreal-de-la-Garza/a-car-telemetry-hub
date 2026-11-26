@@ -197,6 +197,12 @@
       font-size: .85rem;
       text-align: center;
     }
+    .lidar-live-tools { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; }
+    .lidar-live-tools button, .lidar-live-tools select { font: inherit; font-size: .7rem; min-height: 1.65rem; padding: .2rem .4rem; border: 1px solid var(--border); border-radius: .35rem; background: #fff; color: inherit; }
+    .lidar-live-tools label, #lidar-live-status { font-size: .68rem; color: var(--muted); }
+    #lidar-live-status { margin: 0; line-height: 1.2; }
+    #lidar-live-view { display: block; overflow: hidden; background: #fff; }
+    #lidar-live-view svg { display: block; width: 100%; height: 100%; min-height: 0; }
     @media (min-width: 850px) and (min-height: 550px) {
       main { height: 100dvh; grid-template-rows: auto minmax(0, 1fr) auto; }
       .dashboard { grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); }
@@ -521,9 +527,16 @@
         </article>
         <article class="lidar" aria-labelledby="lidar-live-title">
           <h2 id="lidar-live-title">Lectura del LiDAR en vivo</h2>
+          <div class="lidar-live-tools">
+            <button id="lidar-start" type="button" disabled>Escanear 60 s</button>
+            <button id="lidar-stop" type="button" disabled>Detener LiDAR</button>
+            <label>Radio <select id="lidar-range" aria-label="Radio visible del LiDAR"><option value="2">2 m</option><option value="4">4 m</option><option value="8">8 m</option><option value="12" selected>12 m</option></select></label>
+            <span id="lidar-command-status">Escaneo USB · requiere diagnóstico con motores bloqueados</span>
+          </div>
           <div class="lidar-view" id="lidar-live-view">
             <p class="lidar-empty">En espera de datos del LiDAR</p>
           </div>
+          <p id="lidar-live-status" role="status">Marco del sensor · montaje angular sin calibrar · sin mapa acumulado</p>
         </article>
       </section>
     </div>

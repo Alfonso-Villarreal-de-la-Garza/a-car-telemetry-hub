@@ -5,6 +5,7 @@ import { DiagnosticHistory, diagnosticCaption, diagnosticWheelNames, parseDiagno
 import { createViewReference, mountWaypointEditor, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView } from "./waypoints.js";
 import { ImuTracker } from "./imu.js";
 import { ESP_NOW_SERIAL_LINE_BYTES, parseEspNowEnvelope, startEspNowTelemetry } from "./espnow.js";
+import { LidarTracker, LidarCommandGate, mountLidarView } from "./lidar.js";
 
 mountPidView(document.getElementById("pid-view"));
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
@@ -57,6 +58,10 @@ let reader = null;
 let wireless = null;
 let usbBridge = null;
 let serialBridgeActive = false, serialDataAgeMs = 0;
+let serialPort = null, serialConnectionToken = 0, lidarWriting = false;
+let lidarWrites = Promise.resolve(), lidarCommandMessage = "";
+const lidar = new LidarTracker(), lidarGate = new LidarCommandGate();
+const lidarView = mountLidarView(byId("lidar-live-view"));
 let demoTimer = null;
 let stopped = false;
 let staleTimer = null;
@@ -83,6 +88,48 @@ let diagnosticBoot = null;
 let selectedDiagnosticKey = null;
 const diagnosticDialog = byId("diagnostic-dialog");
 const diagnosticSelect = byId("diagnostic-history");
+
+function renderLidar() {
+  const now = performance.now(), view = lidar.view(now);
+  const range = Number(byId("lidar-range").value) || 12;
+  lidarView.render(view, range);
+  const direct = mode === "serial" && !serialBridgeActive && serialPort !== null;
+  const ready = direct && lidarGate.ready(now) && !lidarWriting;
+  byId("lidar-start").disabled = !ready; byId("lidar-stop").disabled = !ready;
+  byId("lidar-command-status").textContent = lidarCommandMessage || (ready
+    ? "Escaneo USB · motores bloqueados" : "Escaneo USB · requiere diagnóstico con motores bloqueados");
+  byId("lidar-live-status").textContent = view.scan
+    ? `${view.scan.distances.filter(value => value > 0).length}/180 sectores · ${view.scan.distances.filter(value => value > range * 4000).length} fuera de radio · secuencia ${view.scan.seq} · recepción ${view.ageMs < 1000 ? "<1" : Math.floor(view.ageMs / 1000)} s · marco LiDAR`
+    : "Marco del sensor · montaje angular sin calibrar · sin puntos recientes";
+}
+
+function clearLidar() {
+  lidar.disconnect(); lidarGate.disconnect(); lidarCommandMessage = ""; renderLidar();
+}
+
+async function sendLidarCommand(operation) {
+  const boundPort = serialPort, token = serialConnectionToken;
+  const job = lidarWrites.catch(() => {}).then(async () => {
+    const command = lidarGate.command(operation, performance.now());
+    if (mode !== "serial" || serialBridgeActive || !boundPort || boundPort !== serialPort || token !== serialConnectionToken || !command || !boundPort.writable)
+      throw new Error("Espera USB y diagnóstico reciente con motores bloqueados.");
+    lidarWriting = true; renderLidar();
+    const writer = boundPort.writable.getWriter();
+    try { await writer.write(new TextEncoder().encode(command)); }
+    finally { writer.releaseLock(); lidarWriting = false; }
+    if (boundPort === serialPort && token === serialConnectionToken) lidarCommandMessage = operation === "live"
+      ? "Solicitud enviada · escaneo limitado a 60 s" : "Solicitud de parada enviada";
+  });
+  lidarWrites = job;
+  try { await job; } catch (error) { lidarCommandMessage = error.message; }
+  finally { lidarWriting = false; renderLidar(); }
+}
+
+byId("lidar-start").addEventListener("click", () => sendLidarCommand("live"));
+byId("lidar-stop").addEventListener("click", () => sendLidarCommand("stop"));
+byId("lidar-range").addEventListener("change", renderLidar);
+setInterval(renderLidar, 250);
+renderLidar();
 
 function diagnosticIsFresh(now = performance.now()) {
   return (mode === "serial" || mode === "esp32") && diagnosticHistory.current !== null &&
@@ -362,6 +409,7 @@ function setStatus(message, state = "idle") {
 
 function setMode(next) {
   if (next !== mode) {
+    clearLidar();
     diagnosticReceivedAt = null;
     waypointEditor.onSourceDisconnect();
     resetLocalReferences(); lastWheelSnapshot = null;
@@ -377,6 +425,7 @@ function setMode(next) {
   renderDiagnostics();
   updateZeroReferenceButton();
   renderOdometry();
+  renderLidar();
 }
 
 function wheelSignature(control) {
@@ -517,6 +566,7 @@ function consumeControl(frame) {
   controlExpected = true;
   if (!pendingControlFrame) return;
   lastControl = { ...frame, time: pendingControlFrame.time };
+  if (mode === "serial" && !serialBridgeActive) lidarGate.acceptControl(lastControl, performance.now());
   diagnosticTelemetryAt = performance.now() - serialDataAgeMs;
   if (wheelReference && wheelSignature(lastControl) !== wheelReference.signature) resetLocalReferences();
   if (lastWheelSnapshot && lastControl.time !== lastWheelSnapshot.frame.time &&
@@ -551,6 +601,23 @@ function consumeControl(frame) {
 }
 
 function consume(line) {
+  if (line.startsWith("identity ") && mode === "serial" && !serialBridgeActive) {
+    if (!lidarGate.acceptIdentity(line, performance.now())) { lidar.disconnect(); lidarCommandMessage = ""; }
+    renderLidar(); return;
+  }
+  if (line.startsWith("@L1,")) {
+    if (mode === "serial" && !serialBridgeActive) { lidar.accept(line, performance.now()); renderLidar(); }
+    return;
+  }
+  if (line.startsWith("lidar event=") && mode === "serial" && !serialBridgeActive) {
+    if (/\bevent=scan_begin\b/.test(line)) lidarCommandMessage = "Escaneando por USB · motores bloqueados";
+    else if (/\bevent=result\b/.test(line)) {
+      const reason = /\breason=([a-z_]+)\b/.exec(line)?.[1];
+      lidarCommandMessage = /\bscan_ok=1\b/.test(line) ? "Escaneo terminado · última lectura retenida 5 s" :
+        reason === "user_stop" ? "LiDAR detenido" : `Diagnóstico finalizado: ${reason || "revisa el registro"}`;
+    }
+    renderLidar(); return;
+  }
   if (line.startsWith("@I1,")) {
     consumeImu(line);
     return;
@@ -615,7 +682,7 @@ function consume(line) {
     consumeControl(control);
     return;
   }
-  if (line.startsWith("control ")) { speedPresentation = null; renderOdometry(); return; }
+  if (line.startsWith("control ")) { lidarGate.acceptControl(null, performance.now()); speedPresentation = null; renderOdometry(); return; }
   const frame = parseFrame(line);
   if (!frame) {
     if (/^(?:t=\d+ |LF=)/.test(line)) { speedPresentation = null; renderOdometry(); }
@@ -678,6 +745,7 @@ function snapshotCallbacks(source) {
     onNetwork(value) { diagnosticNetwork = readNetwork(value); renderDiagnostics(); },
     onTransport(value) {
       if (bridge && !serialBridgeActive) {
+        clearLidar();
         serialBridgeActive = true; controlExpected = true;
         resetLocalReferences(); lastWheelSnapshot = null;
         clearReadings(); clearAllSensors();
@@ -725,6 +793,7 @@ async function connectSerial() {
     port = await navigator.serial.requestPort();
     await port.open({ baudRate: 230400 });
     opened = true;
+    serialPort = port; ++serialConnectionToken;
     const decoder = new TextDecoder();
     reader = port.readable.getReader();
     setMode("serial");
@@ -743,6 +812,8 @@ async function connectSerial() {
       endState = error.name === "NotFoundError" ? "idle" : "error";
     }
   } finally {
+    serialPort = null; ++serialConnectionToken;
+    await lidarWrites.catch(() => {});
     usbBridge?.stop(); usbBridge = null;
     if (reader) reader.releaseLock();
     reader = null;

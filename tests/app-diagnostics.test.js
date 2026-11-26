@@ -7,6 +7,7 @@ import { directWifiUrl, parseWirelessSnapshot, wirelessManualCaption, startWirel
 import { NavigationRecorder, validatePose } from "../public/navigation.js";
 import * as imuProtocol from "../public/imu.js";
 import * as espNowProtocol from "../public/espnow.js";
+import * as lidarProtocol from "../public/lidar.js";
 import { createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView } from "../public/waypoints.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
@@ -54,7 +55,8 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
   const timers = new Map();
   const setTimer = (callback, delay = 0) => { const id = nextTimer++; timers.set(id, { callback, due: clock.now + delay }); return id; };
   const dependencies = {
-    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView, directWifiUrl, wirelessManualCaption, parseWirelessSnapshot,
+    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView, directWifiUrl, wirelessManualCaption, parseWirelessSnapshot,
+    mountLidarView() { return { render(view, range) { captures.lidar = { view, range }; } }; },
     mountPidView() {}, updatePidView(frame) { captures.pid = frame; },
     clearPidView() { captures.pid = null; captures.pidClears++; },
     mountWaypointEditor() {
@@ -126,7 +128,7 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
     prepareDisplayedReferenceZero(...args) { const plan = super.prepareDisplayedReferenceZero(...args); return plan.ok ? { ...plan, commit: () => false } : plan; }
   };
   const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
-    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
+    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
   const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
   const advanceTo = now => {
     for (;;) {
@@ -138,6 +140,52 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
   };
   return { api, clock, captures, advanceTo, location: dependencies.location, get: id => document.getElementById(id) };
 }
+
+test("actual app only writes bounded LiDAR commands on a fresh direct diagnostic port", async () => {
+  const h = harness(), writes = [];
+  let locked = false;
+  const port = { writable: { getWriter() {
+    assert.equal(locked, false); locked = true;
+    return { async write(bytes) { writes.push(new TextDecoder().decode(bytes)); }, releaseLock() { locked = false; } };
+  } } };
+  const identity = (profile = "LIDAR_C1_DIAGNOSTIC", target = "lidar-diagnostic") =>
+    `identity t=1000 profile=${profile} target=${target} motor_mask=15 encoder_mask=15 output_enabled=0 driver_fault_mask=0 git_revision=abc git_dirty=1 source_sha256=${"a".repeat(64)}`;
+  h.api.prepareLidarPort(port);
+  lines(1000).forEach(h.api.consume);
+  h.api.consume(identity("4DRV8874_MANUAL_IMU", "manual-imu"));
+  h.api.renderLidar(); assert.equal(h.get("lidar-start").disabled, true);
+  await h.api.sendLidarCommand("live"); assert.deepEqual(writes, []);
+  h.api.consume(identity()); lines(1200).forEach(h.api.consume);
+  h.api.renderLidar(); assert.equal(h.get("lidar-start").disabled, false);
+  await Promise.all([h.api.sendLidarCommand("live"), h.api.sendLidarCommand("stop")]);
+  assert.deepEqual(writes, ["LIDAR LIVE\n", "LIDAR STOP\n"]);
+  await h.api.sendLidarCommand("ARM"); assert.equal(writes.length, 2);
+  h.api.setMode("esp32"); await h.api.sendLidarCommand("live"); assert.equal(writes.length, 2);
+  h.api.setMode("demo"); await h.api.sendLidarCommand("live"); assert.equal(writes.length, 2);
+  h.api.setMode("idle"); await h.api.sendLidarCommand("stop"); assert.equal(writes.length, 2);
+});
+
+test("actual app publishes complete L1 scans separately from P1 and clears them at five seconds", () => {
+  const h = harness(); h.api.setMode("serial");
+  const make = part => {
+    const payload = `L1,42,1,1,1000,${part},3,${part * 60},60,${"0FA0".repeat(60)}`;
+    let crc = 0xffff;
+    for (const c of payload) {
+      crc ^= c.charCodeAt(0) << 8;
+      for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0)) & 0xffff;
+    }
+    return `@${payload}*${crc.toString(16).padStart(4, "0")}`;
+  };
+  h.api.consume(make(0)); h.api.consume(make(1));
+  assert.equal(h.captures.lidar.view.scan, null);
+  h.api.consume(make(2)); assert.equal(h.captures.lidar.view.scan.distances.length, 180);
+  assert.match(h.get("lidar-live-status").textContent, /180\/180 sectores/);
+  assert.equal(h.captures.navigation.length, 1); // initial source reset only
+  h.advanceTo(4999); h.api.renderLidar(); assert.ok(h.captures.lidar.view.scan);
+  h.api.consume(make(0)); h.advanceTo(5000); h.api.renderLidar();
+  assert.equal(h.captures.lidar.view.scan, null);
+  h.api.setMode("idle"); assert.equal(h.captures.lidar.view.scan, null);
+});
 
 test("three top tabs select one pane and preserve the local Reset action", () => {
   const h = harness();
