@@ -123,7 +123,7 @@ test("mounted zero is fresh-only, pauses X, preserves saved JSON and applies inv
     assert.equal(h.editor.canZeroReference(), true);
     assert.equal(h.editor.zeroReference().ok, true);
     assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
-    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0 m · giro 0°/);
+    assert.match(h.get("wp-pose").textContent, /vista relativa · X 0 · Y 0 m · giro 0°/);
     assert.deepEqual(h.editor.getCurrentRawPose(), pose());
     assert.equal(JSON.stringify(h.editor.getRoute()), before);
     assert.equal(h.data.get(ROUTE_LIBRARY_KEY), saved);
@@ -134,7 +134,7 @@ test("mounted zero is fresh-only, pauses X, preserves saved JSON and applies inv
     h.get("wp-map").emit("keydown", { key: "ArrowUp" });
     near(h.editor.getRoute().points[1], { x: .95, y: 4 });
     h.get("wp-undo").click(); near(h.editor.getRoute().points[1], { x: 1, y: 4 });
-    assert.match(h.get("wp-pose").textContent, /Vista relativa/);
+    assert.match(h.get("wp-pose").textContent, /vista relativa/);
     h.get("wp-map").emit("pointerdown", { button: 0, clientX: 300, clientY: 170, pointerId: 1 });
     near(h.editor.getRoute().points.at(-1), { x: 2, y: 2 });
     const canonical = JSON.stringify(h.editor.getRoute());
@@ -163,12 +163,12 @@ test("repeated view zeros use raw pose and Xbox captures keep raw positions thro
     h.get("wp-save").click(); persisted = h.data.get(ROUTE_DRAFT_KEY);
     h.get("wp-clear").click(); h.get("wp-routes").value = "Ruta 1"; h.get("wp-routes").emit("change"); h.get("wp-load").click();
     assert.deepEqual(h.editor.getRoute().points.at(-1), { x: 3, y: 4 });
-    assert.match(h.get("wp-pose").textContent, /Vista relativa/);
+    assert.match(h.get("wp-pose").textContent, /vista relativa/);
   } finally { h.destroy(); }
   const reloaded = editorHarness(parseRoute(persisted));
   try {
     reloaded.editor.acceptPose(pose());
-    assert.match(reloaded.get("wp-pose").textContent, /Odometría · X 1 · Y 2 m · giro 90°/);
+    assert.match(reloaded.get("wp-pose").textContent, /Última posición P1 · X 1 · Y 2 m · giro 90°/);
     assert.deepEqual(reloaded.editor.getRoute().points.at(-1), { x: 3, y: 4 });
   } finally { reloaded.destroy(); }
 });
@@ -178,13 +178,13 @@ test("source, geometry, frame and disconnect discard view zero without rebinding
   try {
     h.editor.acceptPose(pose()); h.editor.zeroReference();
     h.editor.acceptPose("bad P1");
-    assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
+    assert.match(h.get("wp-pose").textContent, /Sin actualización de posición/);
     assert.equal(h.editor.canZeroReference(), true);
     h.editor.acceptPose(pose({ seq: 11, time_ms: 1100 }), 0, { source: "wifi" });
-    assert.match(h.get("wp-pose").textContent, /Odometría · X 1 · Y 2/);
+    assert.match(h.get("wp-pose").textContent, /Última posición P1 · X 1 · Y 2/);
     h.editor.zeroReference();
     h.editor.acceptPose(pose({ seq: 12, time_ms: 1200, wheel_diameter_um: 70000 }), 0, { source: "wifi" });
-    assert.match(h.get("wp-pose").textContent, /Odometría/);
+    assert.match(h.get("wp-pose").textContent, /Última posición P1/);
     h.editor.zeroReference();
     h.editor.acceptPose(pose({ frame_seq: 3, seq: 13, time_ms: 1300 }), 0, { source: "wifi" });
     assert.match(h.get("wp-pose").textContent, /origen sin alinear/);
@@ -196,7 +196,7 @@ test("source, geometry, frame and disconnect discard view zero without rebinding
     h.editor.onSourceDisconnect();
     assert.equal(h.editor.getCurrentRawPose(), null);
     h.editor.acceptPose(pose({ frame_seq: 3, seq: 14, time_ms: 1400 }), 0, { source: "wifi" });
-    assert.match(h.get("wp-pose").textContent, /Odometría/);
+    assert.match(h.get("wp-pose").textContent, /Última posición P1/);
     assert.equal(h.editor.resetReference(), false);
     h.editor.zeroReference(); assert.equal(h.editor.resetReference(), true);
     assert.equal(h.get("wp-x").value, "1"); assert.equal(h.get("wp-y").value, "3");
@@ -229,18 +229,18 @@ test("absent and malformed P1 clear presentation without changing the canonical 
   try {
     h.editor.acceptPose(pose()); h.editor.zeroReference();
     h.editor.acceptPose("invalid");
-    assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
+    assert.match(h.get("wp-pose").textContent, /Sin actualización de posición/);
     h.editor.acceptNavigation({ pose: null, events: [] });
-    assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
+    assert.match(h.get("wp-pose").textContent, /Sin actualización de posición/);
     h.editor.acceptPose(pose({ seq: 11, time_ms: 1100 }));
-    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
+    assert.match(h.get("wp-pose").textContent, /vista relativa · X 0 · Y 0/);
     h.now(600); h.editor.acceptPose("invalid");
-    assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
+    assert.match(h.get("wp-pose").textContent, /Sin actualización de posición/);
     h.editor.acceptPose(pose({ seq: 12, time_ms: 1200 }));
-    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
+    assert.match(h.get("wp-pose").textContent, /vista relativa · X 0 · Y 0/);
     h.editor.acceptNavigation({ pose: "malformed", pose_age_ms: 0, events: [] });
     h.editor.acceptPose(pose({ seq: 13, time_ms: 1300 }));
-    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
+    assert.match(h.get("wp-pose").textContent, /vista relativa · X 0 · Y 0/);
     assert.deepEqual(h.editor.getRoute(), boundRoute());
   } finally { h.destroy(); }
 });
@@ -255,8 +255,8 @@ test("expired map pose stays visible with source age while duplicates cannot ren
     h.now(100); h.editor.acceptPose(pose(), 0);
     assert.equal(h.editor.getCurrentRawPose(), null);
     assert.deepEqual(h.editor.getPosePresentation(), { pose: pose(), ageMs: 500, fresh: false });
-    assert.equal(h.get("wp-car").getAttribute("opacity"), ".7");
-    assert.match(h.get("wp-pose").textContent, /Última posición · vencida.*edad 0.5 s.*X no graba/);
+    assert.equal(h.get("wp-car").getAttribute("opacity"), "1");
+    assert.match(h.get("wp-pose").textContent, /Última posición P1.*edad <1 s/);
     assert.equal(h.get("wp-record").disabled, true);
     assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
     assert.equal(h.editor.canZeroReference(), false); assert.equal(h.editor.zeroReference().ok, false);
@@ -300,6 +300,30 @@ test("new P1 frame, boot, geometry and source replace held coordinates without r
     }
     h.editor.acceptPose(pose({ boot_id: 32, frame_seq: 1, seq: 14, time_ms: 1400, x_mm: 6000 }), 0, { source: "espnow" });
     assert.equal(h.editor.getPosePresentation().pose.x_mm, 6000);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+  } finally { h.destroy(); }
+});
+
+test("map presentation holds five source-aged seconds with stable styling and cannot revive from duplicates", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    const canonical = JSON.stringify(h.editor.getRoute());
+    h.editor.acceptPose(pose(), 400);
+    const firstCaption = h.get("wp-pose").textContent;
+    h.now(100); h.editor.acceptPose(pose(), 0);
+    assert.equal(h.get("wp-pose").textContent, firstCaption);
+    assert.equal(h.get("wp-car").getAttribute("opacity"), "1");
+    assert.equal(h.editor.getCurrentRawPose(), null);
+    assert.equal(h.editor.canZeroReference(), false);
+    h.now(4599); h.editor.acceptPose(pose(), 0);
+    assert.equal(h.editor.getPosePresentation().ageMs, 4999);
+    assert.match(h.get("wp-pose").textContent, /edad 4 s/);
+    h.now(4600); h.editor.acceptPose(pose(), 0);
+    assert.equal(h.editor.getPosePresentation(), null);
+    assert.equal(h.get("wp-car").removed, true);
+    assert.match(h.get("wp-pose").textContent, /Sin actualización/);
+    h.now(4700); h.editor.acceptPose(pose(), 0);
+    assert.equal(h.editor.getPosePresentation(), null);
     assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
   } finally { h.destroy(); }
 });

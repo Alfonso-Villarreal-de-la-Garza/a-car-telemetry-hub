@@ -1,10 +1,10 @@
 import { channels, countsPerTurn, lineReader, parseControlFrame, parseFrame, parsePidFrame, parseSensorFrame, rpmBetween } from "./telemetry.js";
 import { mountPidView, updatePidView, clearPidView } from "./pid.js";
-import { directWifiUrl, startWirelessTelemetry, wirelessManualCaption } from "./wireless.js";
+import { directWifiUrl, parseWirelessSnapshot, startWirelessTelemetry, wirelessManualCaption } from "./wireless.js";
 import { DiagnosticHistory, diagnosticCaption, diagnosticWheelNames, parseDiagnostic, parseDiagnosticFrame } from "./diagnostics.js";
-import { createViewReference, mountWaypointEditor, rawHeadingToView, rawToView } from "./waypoints.js";
+import { createViewReference, mountWaypointEditor, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView } from "./waypoints.js";
 import { ImuTracker } from "./imu.js";
-import { ESP_NOW_SERIAL_LINE_BYTES, startEspNowTelemetry } from "./espnow.js";
+import { ESP_NOW_SERIAL_LINE_BYTES, parseEspNowEnvelope, startEspNowTelemetry } from "./espnow.js";
 
 mountPidView(document.getElementById("pid-view"));
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
@@ -69,6 +69,7 @@ let controlExpected = false;
 let pendingControlFrame = null;
 let lastControl = null;
 let lastWheelSnapshot = null, wheelReference = null;
+let speedPresentation = null;
 const wheelReferenceMaxAgeMs = 500;
 const sequenceNewer = (value, before) => value !== before && ((value - before) >>> 0) < 0x80000000;
 let pidTimer = null;
@@ -222,40 +223,69 @@ byId("diagnostic-export").addEventListener("click", exportDiagnosticEvidence);
 diagnosticSelect.addEventListener("change", () => { selectedDiagnosticKey = diagnosticSelect.value; renderDiagnosticEvent(); });
 setInterval(renderDiagnostics, 500);
 
+function estimateVehicleSpeed(control, diameter) {
+  // Undo the reported encoder sign, then apply STM32's physical forward signs.
+  const forwardSigns = [-1, 1, -1, 1];
+  return channels.reduce((sum, channel, index) => sum +
+    control.readings[channel].rpm * control.readings[channel].sign * forwardSigns[index], 0) / 4 * Math.PI * diameter / 60;
+}
+const poseEpoch = pose => pose ? [pose.boot_id, pose.frame_seq, pose.wheel_diameter_um, pose.track_um].join(":") : null;
+
+function readImuPresentation(now) {
+  const view = imu.view(now);
+  if (imuPresentation && 500 + now - imuPresentation.expiresAt >= PRESENTATION_MAX_AGE_MS) imuPresentation = null;
+  return !view.valid && imuPresentation
+    ? { ...view, headingError: imuPresentation.headingError, held: true,
+      age_ms: 500 + now - imuPresentation.expiresAt,
+      status: `Último giro IMU · edad ${presentationAge(500 + now - imuPresentation.expiresAt)}` }
+    : view.valid ? { ...view, status: `Último giro IMU · edad ${presentationAge(view.age_ms)}` }
+      : imu.headingPresentation(now)?.age_ms >= PRESENTATION_MAX_AGE_MS
+        ? { ...view, status: "Sin actualización de la IMU" } : view;
+}
+
 function renderOdometry() {
   const now = performance.now(), real = mode === "serial" || mode === "esp32";
   const presentation = real ? waypointEditor.getPosePresentation?.() : null;
   const candidate = presentation?.pose;
   const pose = candidate?.valid === 1 && [candidate.x_mm, candidate.y_mm, candidate.heading_mdeg].every(Number.isFinite) ? candidate : null;
   const point = pose ? rawToView({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }, wheelReference?.pose_origin) : null;
-  const angle = pose ? rawHeadingToView(pose.heading_mdeg / 1000, wheelReference?.pose_origin) : null;
+  const headingPresentation = real ? readImuPresentation(now) : null;
+  const angle = headingPresentation?.headingError ?? null;
   byId("odometry-x").textContent = point ? `${decimal.format(point.x)} m` : "—";
   byId("odometry-y").textContent = point ? `${decimal.format(point.y)} m` : "—";
   byId("odometry-heading").textContent = angle === null ? "—" : `${heading.format(angle)}°`;
-  byId("odometry-heading").title = "Odometría P1 · giro antihorario positivo; independiente del giro relativo de la IMU";
+  byId("odometry-heading").title = "Giro relativo de la IMU · 0° es el origen elegido · derecha positiva, igual que Navegación";
   const body = byId("odometry-car");
-  body.toggleAttribute("hidden", pose === null);
-  body.dataset.state = pose ? presentation.fresh ? "live" : "stale" : "waiting";
-  for (const id of ["odometry-x", "odometry-y", "odometry-heading"]) byId(id).dataset.state = body.dataset.state;
-  body.style.transform = angle === null ? "" : `rotate(${-angle}deg)`;
+  body.toggleAttribute("hidden", angle === null);
+  body.dataset.state = angle === null ? "waiting" : headingPresentation.held ? "stale" : "live";
+  byId("odometry-heading").dataset.state = body.dataset.state;
+  for (const id of ["odometry-x", "odometry-y"]) byId(id).dataset.state = pose ? presentation.fresh ? "live" : "stale" : "waiting";
+  body.style.transform = angle === null ? "" : `rotate(${angle}deg)`;
   const freshWheels = real && lastWheelSnapshot && lastControl?.valid === 15 &&
     now >= lastWheelSnapshot.receivedAt && now - lastWheelSnapshot.receivedAt < wheelReferenceMaxAgeMs &&
     channels.every(channel => Number.isFinite(lastControl.readings[channel].rpm));
-  // Reported RPM already includes the configurable encoder sign. Undo it,
-  // then apply the physical forward signs used by STM32 odometry.c.
-  const forwardSigns = [-1, 1, -1, 1];
   const currentPose = real ? waypointEditor.getCurrentRawPose?.() : null;
   const diameter = currentPose ? currentPose.wheel_diameter_um / 1000000 : 0.068;
-  const velocity = freshWheels ? channels.reduce((sum, channel, index) => sum +
-    lastControl.readings[channel].rpm * lastControl.readings[channel].sign * forwardSigns[index], 0) / 4 * Math.PI * diameter / 60 : null;
+  const currentVelocity = freshWheels ? estimateVehicleSpeed(lastControl, diameter) : null;
+  if (speedPresentation && now - speedPresentation.receivedAt >= PRESENTATION_MAX_AGE_MS) speedPresentation = null;
+  if (speedPresentation && pose && speedPresentation.poseEpoch !== poseEpoch(pose)) {
+    if (currentVelocity !== null) speedPresentation = { ...speedPresentation, velocity: currentVelocity, poseEpoch: poseEpoch(pose) };
+    else speedPresentation = null;
+  }
+  if (currentVelocity !== null && speedPresentation?.time === lastWheelSnapshot.frame.time) speedPresentation.velocity = currentVelocity;
+  const velocity = currentVelocity ?? (real ? speedPresentation?.velocity ?? null : null);
+  const heldSpeed = currentVelocity === null && velocity !== null;
   byId("odometry-speed").textContent = velocity === null ? "—" : `${decimal.format(velocity)} m/s`;
+  byId("odometry-speed").dataset.state = velocity === null ? "waiting" : heldSpeed ? "stale" : "live";
   byId("odometry-speed").title = "Velocidad longitudinal estimada con cuatro encoders; no mide deslizamiento sobre el piso";
   const control = diagnosticControlIsFresh(now)
     ? ["Desarmado", "Preparando controladores", "Motores activos", "Falla de motores"][lastControl.state] : "sin estado de control reciente";
   const caption = byId("odometry-status");
   caption.textContent = pose
-    ? `${presentation.fresh ? "Odometría P1" : "Última posición P1 · vencida"}${wheelReference?.pose_origin ? " · vista relativa" : ""} · giro antihorario + · edad ${decimal.format(presentation.ageMs / 1000)} s · ${control}`
-    : mode === "demo" ? "Demostración · sin pose P1 simulada" : `Sin posición P1 vigente · ${control}`;
+    ? `Última posición P1${wheelReference?.pose_origin ? " · vista relativa" : ""} · edad ${presentationAge(presentation.ageMs)} · ${control}`
+    : mode === "demo" ? "Demostración · sin pose P1 simulada" : `Sin actualización de posición · ${control}`;
+  if (angle !== null) caption.textContent += ` · Giro IMU · edad ${presentationAge(headingPresentation.age_ms)}`;
+  if (velocity !== null) caption.textContent += ` · Última velocidad · edad ${presentationAge(now - (heldSpeed ? speedPresentation.receivedAt : lastWheelSnapshot.receivedAt))}`;
   caption.dataset.state = pose && presentation.fresh ? "live" : "waiting";
 }
 setInterval(renderCurrentSensors, 100);
@@ -282,14 +312,10 @@ function renderSensors(frame) {
 
 function renderCurrentSensors() {
   const now = performance.now();
-  let view = imu.authoritative ? imu.view(now) : {
+  const view = imu.authoritative ? readImuPresentation(now) : {
     headingError: legacyHeading,
     status: legacyHeading === null ? "En espera de la IMU" : mode === "demo" ? "Datos simulados" : "Giro relativo de la IMU · formato anterior",
   };
-  if (imu.authoritative && !view.valid && imuPresentation) {
-    view = { ...view, headingError: imuPresentation.headingError, held: true,
-      status: `Último giro IMU · vencido · edad ${decimal.format((500 + now - imuPresentation.expiresAt) / 1000)} s` };
-  } else if (view.valid) view = { ...view, status: `${view.status} · edad ${decimal.format(view.age_ms / 1000)} s` };
   renderSensors({ ...view, front: currentFront });
   updateZeroReferenceButton();
   renderOdometry();
@@ -320,7 +346,7 @@ function consumeImu(value, deliveryAgeMs = 0, envelope = false, source = "wifi")
       (imuPresentation.source !== imu.source || imuPresentation.boot_id !== observation.boot_id ||
        imuPresentation.origin_seq !== observation.origin_seq))) imuPresentation = null;
   const acceptedHeading = result.kind !== "same" || imuPresentation ? imu.headingPresentation(now) : null;
-  if (acceptedHeading) imuPresentation = { headingError: acceptedHeading.headingError,
+  if (acceptedHeading && acceptedHeading.age_ms < PRESENTATION_MAX_AGE_MS) imuPresentation = { headingError: acceptedHeading.headingError,
     expiresAt: imu.expiresAt, source: imu.source, boot_id: observation.boot_id, origin_seq: observation.origin_seq };
   else if (imuPresentation) imuPresentation.expiresAt = Math.min(imuPresentation.expiresAt, imu.expiresAt);
   if (imu.authoritative) { clearTimeout(legacyImuTimer); legacyHeading = null; }
@@ -373,7 +399,7 @@ function renderWheelPositions() {
 }
 
 function resetLocalReferences() {
-  wheelReference = null; imu.resetReference(); imuPresentation = null;
+  wheelReference = null; imu.resetReference(); imuPresentation = null; speedPresentation = null;
   waypointEditor.resetReference?.();
   renderWheelPositions();
   renderCurrentSensors();
@@ -418,7 +444,7 @@ function zeroReferences() {
   if (!result.ok) { setStatus(result.message, "waiting"); return false; }
   // All commits are synchronous after the same freshness/epoch checks.
   imu.zeroReference(now);
-  imuPresentation = null;
+  imuPresentation = null; speedPresentation = null;
   wheelReference = { mode, boot_id: pose.boot_id, frame_seq: pose.frame_seq,
     pose_origin: createViewReference(pose),
     wheel_diameter_um: pose.wheel_diameter_um, track_um: pose.track_um,
@@ -469,9 +495,17 @@ function consumeControl(frame) {
   if (lastWheelSnapshot && lastControl.time !== lastWheelSnapshot.frame.time &&
       !sequenceNewer(lastControl.time, lastWheelSnapshot.frame.time)) resetLocalReferences();
   const receivedAt = lastWheelSnapshot?.frame.time === lastControl.time ? lastWheelSnapshot.receivedAt : diagnosticTelemetryAt;
+  const sameSample = lastWheelSnapshot?.frame.time === lastControl.time;
   const pose = waypointEditor.getCurrentRawPose?.();
   lastWheelSnapshot = { frame: pendingControlFrame, control: lastControl, receivedAt,
     boot_id: pose?.boot_id ?? null, frame_seq: pose?.frame_seq ?? null };
+  if (frame.valid !== 15 || !channels.every(channel => Number.isFinite(frame.readings[channel].rpm))) speedPresentation = null;
+  else if ((mode === "serial" || mode === "esp32") && (!sameSample || speedPresentation)) {
+    // Keep the accepted snapshot's original source-aged timestamp even when
+    // it already exceeds the display's 500 ms deadline on arrival.
+    speedPresentation = { velocity: estimateVehicleSpeed(frame, pose ? pose.wheel_diameter_um / 1000000 : 0.068),
+      time: lastControl.time, receivedAt, poseEpoch: poseEpoch(pose ?? waypointEditor.getPosePresentation?.()?.pose) };
+  }
   renderWheelPositions();
   for (const channel of channels) {
     const reading = frame.readings[channel];
@@ -550,8 +584,12 @@ function consume(line) {
     consumeControl(control);
     return;
   }
+  if (line.startsWith("control ")) { speedPresentation = null; renderOdometry(); return; }
   const frame = parseFrame(line);
-  if (!frame) return;
+  if (!frame) {
+    if (/^(?:t=\d+ |LF=)/.test(line)) { speedPresentation = null; renderOdometry(); }
+    return;
+  }
   for (const channel of channels) {
     const reading = frame.readings[channel];
     const display = displays[channel];
@@ -585,10 +623,8 @@ function snapshotCallbacks(source) {
       }
       serialDataAgeMs = bridge ? timing.ageMs : 0;
       try { snapshot.lines.forEach(consume); } finally { serialDataAgeMs = 0; }
-      const manual = bridge ? { ...snapshot.manual,
-        ack_age: snapshot.manual.ack_age + timing.transportAgeMs } : snapshot.manual;
-      const caption = wirelessManualCaption(manual);
-      setStatus(bridge ? caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB") : caption.text, caption.state);
+      const caption = wirelessManualCaption(snapshot.manual);
+      setStatus(bridge ? caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB · último estado recibido") : caption.text, caption.state);
       renderDiagnostics();
     },
     onWaiting(message) {
@@ -604,8 +640,8 @@ function snapshotCallbacks(source) {
     },
     onImu(value, deliveryAgeMs) { consumeImu(value, deliveryAgeMs, true, source); },
     onManual(manual, deliveryAgeMs) {
-      const caption = wirelessManualCaption({ ...manual, ack_age: manual.ack_age + deliveryAgeMs });
-      setStatus(caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB"), caption.state);
+      const caption = wirelessManualCaption(manual);
+      setStatus(caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB · último estado recibido"), caption.state);
     },
     onNetwork(value) { diagnosticNetwork = readNetwork(value); renderDiagnostics(); },
     onTransport(value) {
@@ -628,7 +664,14 @@ function createSerialReceiver() {
   usbBridge?.stop();
   usbBridge = startEspNowTelemetry(snapshotCallbacks("espnow"));
   return lineReader(line => {
-    if (line.trimStart().startsWith("{")) { usbBridge.acceptLine(line); return; }
+    if (line.trimStart().startsWith("{")) {
+      const result = usbBridge.acceptLine(line);
+      if (result.kind === "waiting") {
+        const envelope = parseEspNowEnvelope(line);
+        if (envelope?.snapshot.lines !== undefined && !parseWirelessSnapshot(envelope.snapshot)) { speedPresentation = null; renderOdometry(); }
+      }
+      return;
+    }
     if (!usbBridge.active && line.length <= 512) consume(line);
   }, { maxLineBytes: ESP_NOW_SERIAL_LINE_BYTES });
 }

@@ -307,11 +307,6 @@
     .odometry-scene > svg { width: 100%; height: 100%; min-height: 0; }
     #odometry-car { transform-origin: 400px 250px; }
     #odometry-car[hidden] { display: none; }
-    #odometry-car, #sensor-car, #wp-car { transition: opacity .25s ease; }
-    #odometry-car[data-state="stale"], #sensor-car[data-state="stale"] { opacity: .7; }
-    #odometry-x[data-state="stale"], #odometry-y[data-state="stale"],
-    #odometry-heading[data-state="stale"], #imu-heading-error[data-state="stale"],
-    .waypoint-pose[data-state="stale"] { color: var(--muted); }
     #odometry-status { color: var(--muted); font-size: .78rem; line-height: 1.4; margin: 0; }
     .odometry-metrics { display: grid; grid-template-rows: repeat(4, minmax(0, 1fr)); gap: var(--gap); min-height: 0; }
     .odometry-metrics article { display: grid; align-content: center; gap: .4rem; padding: 1rem; }
@@ -372,9 +367,9 @@
 
     <section class="odometry-dashboard" id="odometry-view" role="tabpanel" aria-labelledby="odometry-tab">
       <article class="odometry-stage" aria-labelledby="odometry-title">
-        <h2 id="odometry-title">Movimiento del carrito</h2>
+        <h2 id="odometry-title">Orientación del carrito</h2>
         <div class="odometry-scene">
-          <svg viewBox="0 0 800 500" role="img" aria-label="Vista superior del carrito en el plano local; la flecha señala el frente">
+          <svg viewBox="0 0 800 500" role="img" aria-label="Giro relativo de la IMU visto desde arriba; cero hacia arriba y giro horario positivo">
             <defs>
               <pattern id="odometry-grid" width="50" height="50" patternUnits="userSpaceOnUse"><path d="M50 0H0V50" fill="none" stroke="#edf2f6"/></pattern>
             </defs>
@@ -382,8 +377,9 @@
             <circle cx="400" cy="250" r="155" fill="none" stroke="#d7e1ec" stroke-dasharray="5 7"/>
             <path d="M75 250H735M400 445V55" fill="none" stroke="#9badbf" stroke-width="1.5"/>
             <path d="m725 244 10 6-10 6M394 65l6-10 6 10" fill="none" stroke="#9badbf" stroke-width="1.5"/>
-            <g font-size="15" fill="#52647a" font-family="system-ui, sans-serif"><text x="742" y="256">+X</text><text x="410" y="57">+Y</text><text x="410" y="445">Plano local del carrito</text></g>
+            <g font-size="15" fill="#52647a" font-family="system-ui, sans-serif"><text x="742" y="256">+90°</text><text x="410" y="57">0°</text><text x="410" y="445">180°</text><text x="30" y="256">−90°</text></g>
             <g id="odometry-car">
+              <g transform="rotate(-90 400 250)">
               <rect x="338" y="186" width="42" height="26" rx="7" fill="#52647a"/>
               <rect x="420" y="186" width="42" height="26" rx="7" fill="#52647a"/>
               <rect x="338" y="288" width="42" height="26" rx="7" fill="#52647a"/>
@@ -392,6 +388,7 @@
               <rect x="414" y="218" width="42" height="64" rx="10" fill="#fff" stroke="#86bdad" stroke-width="2"/>
               <path d="M476 238h24v-9l25 21-25 21v-9h-24z" fill="#08735d"/>
               <circle cx="400" cy="250" r="5" fill="#08735d"/>
+              </g>
             </g>
           </svg>
         </div>
@@ -401,7 +398,7 @@
         <article><dl><dt>Posición X</dt><dd id="odometry-x">—</dd></dl><p>Coordenada en el plano local</p></article>
         <article><dl><dt>Posición Y</dt><dd id="odometry-y">—</dd></dl><p>Coordenada en el plano local</p></article>
         <article><dl><dt>Velocidad estimada</dt><dd id="odometry-speed">—</dd></dl><p>Calculada con los encoders</p></article>
-        <article><dl><dt>Rumbo</dt><dd id="odometry-heading">—</dd></dl><p>Orientación en el plano local</p></article>
+        <article><dl><dt>Giro IMU</dt><dd id="odometry-heading">—</dd></dl><p>0° es el origen elegido</p></article>
       </div>
     </section>
     <div class="dashboard" id="navigation-view" role="tabpanel" aria-labelledby="navigation-tab" hidden>
