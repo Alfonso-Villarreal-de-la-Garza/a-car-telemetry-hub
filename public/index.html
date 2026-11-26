@@ -282,31 +282,37 @@
     .menu-actions { position: absolute; z-index: 20; top: calc(100% + .35rem); right: 0; min-width: 14rem; display: grid; gap: .15rem; padding: .4rem; background: #fff; border: 1px solid var(--border); border-radius: .6rem; box-shadow: 0 .5rem 1.6rem #17283d1a; }
     .menu-actions button { width: 100%; text-align: left; border-color: transparent; padding: .65rem .7rem; }
     .menu-actions button:hover:not(:disabled) { background: #f2faf7; filter: none; }
-    .dashboard { grid-template-columns: minmax(0, 1fr); }
-    .vehicle { grid-template-rows: minmax(0, 1fr); }
+    .dashboard { grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); }
+    .vehicle { grid-template-rows: auto minmax(0, 1fr) auto; }
     .wheel-grid { grid-template-rows: repeat(2, minmax(0, 1fr)); }
-    .wheel-grid article { padding: clamp(.8rem, 1.5vw, 1.5rem); grid-template-rows: auto auto minmax(0, 1fr) auto; }
-    .card-title h2 { font-size: clamp(.9rem, 1.2vw, 1.2rem); }
-    .badge { font-size: .9rem; padding: .2rem .45rem; }
-    .pins { margin-top: .35rem; }
-    .measurements { gap: 1rem; }
-    .measurements dt { font-size: .82rem; }
-    .measurements dd { font-size: clamp(2rem, 3.5vw, 3.5rem); }
-    .diagnostics { gap: .6rem 2rem; padding-top: .6rem; }
-    .diagnostics dd { font-size: .95rem; }
-    .speed progress { height: clamp(5rem, 15vh, 11rem); width: 1rem; }
-    .speed-caption { font-size: .9rem; }
-    .sensors-dashboard { display: grid; grid-template-columns: minmax(16rem, .38fr) minmax(0, 1fr); gap: var(--gap); min-height: 0; min-width: 0; }
-    .sensor-summary { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--gap); min-height: 0; }
-    .sensor-summary .ultrasonic { padding: 1.1rem .9rem; }
-    .sensor-summary .imu { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto auto; padding: 1rem; gap: .7rem; }
-    .sensor-summary .imu-scene { width: 100%; max-width: 22rem; height: 100%; min-height: 6rem; overflow: hidden; }
-    .sensor-summary .sensor-readings { justify-content: space-between; }
-    .sensor-summary .sensor-readings dd { font-size: 1.3rem; }
-    .sensor-summary .sensor-status { line-height: 1.4; }
-    .lidar-stack { grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr); }
-    .lidar { padding: .7rem; }
+    .wheel-grid article { padding: .55rem .7rem; grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    .card-title h2 { font-size: .82rem; }
+    .badge { font-size: .74rem; padding: .15rem .35rem; }
+    .pins { margin: .12rem 0 .3rem; }
+    .measurements { gap: .3rem; }
+    .measurements dt { font-size: .7rem; }
+    .measurements dd { font-size: clamp(1.08rem, 1.5vw, 1.5rem); }
+    .diagnostics { gap: .2rem .65rem; margin-top: .3rem; padding-top: .22rem; }
+    .diagnostics dd { font-size: .74rem; }
+    .speed progress { height: clamp(2rem, 8vh, 4.75rem); width: .85rem; }
+    .speed-caption { font-size: .74rem; }
+    .imu-scene { overflow: hidden; }
+    .lidar-stack { grid-template-rows: minmax(0, 1.55fr) minmax(0, 1fr); }
+    .lidar { padding: .55rem .7rem; }
     .lidar-view { min-height: 0; }
+    .odometry-dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, .32fr); gap: var(--gap); min-height: 0; }
+    .odometry-stage { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .6rem; min-height: 0; padding: 1rem; }
+    .odometry-stage h2 { font-size: 1rem; }
+    .odometry-scene { min-height: 0; overflow: hidden; display: grid; place-items: center; }
+    .odometry-scene > svg { width: 100%; height: 100%; min-height: 0; }
+    #odometry-car { transform-origin: 400px 250px; }
+    #odometry-car[hidden] { display: none; }
+    #odometry-status { color: var(--muted); font-size: .78rem; line-height: 1.4; margin: 0; }
+    .odometry-metrics { display: grid; grid-template-rows: repeat(4, minmax(0, 1fr)); gap: var(--gap); min-height: 0; }
+    .odometry-metrics article { display: grid; align-content: center; gap: .4rem; padding: 1rem; }
+    .odometry-metrics dt { font-size: .8rem; }
+    .odometry-metrics dd { color: var(--accent); font-size: clamp(1.7rem, 2.8vw, 3rem); font-weight: 750; line-height: 1.15; }
+    .odometry-metrics p { margin: 0; color: var(--muted); font-size: .72rem; }
     main > .note { font-size: .7rem; line-height: 1.35; }
     @media (min-width: 850px) and (min-height: 550px) {
       html, body { height: 100%; overflow: hidden; }
@@ -314,8 +320,10 @@
     }
     @media (max-width: 849px), (max-height: 549px) {
       main { height: auto; min-height: 100dvh; grid-template-rows: auto; }
-      .sensors-dashboard { grid-template-columns: 1fr; }
-      .sensor-summary { grid-template-columns: 1fr 1fr; grid-template-rows: minmax(15rem, auto); }
+      .dashboard { grid-template-columns: 1fr; }
+      .odometry-dashboard { grid-template-columns: 1fr; }
+      .odometry-stage { min-height: 25rem; }
+      .odometry-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto; }
       .lidar-view { min-height: 18rem; }
       .wheel-grid article { min-height: 13rem; }
     }
@@ -324,7 +332,6 @@
       .app-name { display: none; }
       .connection-toolbar #status { font-size: .72rem; }
       .connection-toolbar button { min-width: 0; }
-      .sensor-summary { grid-template-columns: 1fr; }
       .wheel-grid { grid-template-columns: 1fr; grid-template-rows: auto; }
       .diagnostics { gap: .5rem 1rem; }
     }
@@ -335,8 +342,8 @@
   <main>
     <header class="topbar">
       <nav class="view-tabs" role="tablist" aria-label="Apartados del hub">
-        <button id="telemetry-tab" type="button" role="tab" aria-selected="true" aria-controls="telemetry-view">Telemetría</button>
-        <button id="sensors-tab" type="button" role="tab" aria-selected="false" aria-controls="sensors-view">Sensores</button>
+        <button id="odometry-tab" type="button" role="tab" aria-selected="true" aria-controls="odometry-view">Odometría</button>
+        <button id="navigation-tab" type="button" role="tab" aria-selected="false" aria-controls="navigation-view">Navegación</button>
         <button id="pid-tab" type="button" role="tab" aria-selected="false" aria-controls="pid-view">PID</button>
       </nav>
       <details id="more-menu" class="more-menu">
@@ -358,8 +365,51 @@
       <span class="app-name" aria-label="Monitor del carrito A-CAR">A-CAR</span>
     </section>
 
-    <div class="dashboard" id="telemetry-view" role="tabpanel" aria-labelledby="telemetry-tab">
+    <section class="odometry-dashboard" id="odometry-view" role="tabpanel" aria-labelledby="odometry-tab">
+      <article class="odometry-stage" aria-labelledby="odometry-title">
+        <h2 id="odometry-title">Movimiento del carrito</h2>
+        <div class="odometry-scene">
+          <svg viewBox="0 0 800 500" role="img" aria-label="Vista superior del carrito en el plano local; la flecha señala el frente">
+            <defs>
+              <pattern id="odometry-grid" width="50" height="50" patternUnits="userSpaceOnUse"><path d="M50 0H0V50" fill="none" stroke="#edf2f6"/></pattern>
+            </defs>
+            <rect x="20" y="20" width="760" height="460" rx="12" fill="url(#odometry-grid)"/>
+            <circle cx="400" cy="250" r="155" fill="none" stroke="#d7e1ec" stroke-dasharray="5 7"/>
+            <path d="M75 250H735M400 445V55" fill="none" stroke="#9badbf" stroke-width="1.5"/>
+            <path d="m725 244 10 6-10 6M394 65l6-10 6 10" fill="none" stroke="#9badbf" stroke-width="1.5"/>
+            <g font-size="15" fill="#52647a" font-family="system-ui, sans-serif"><text x="742" y="256">+X</text><text x="410" y="57">+Y</text><text x="410" y="445">Plano local del carrito</text></g>
+            <g id="odometry-car">
+              <rect x="338" y="186" width="42" height="26" rx="7" fill="#52647a"/>
+              <rect x="420" y="186" width="42" height="26" rx="7" fill="#52647a"/>
+              <rect x="338" y="288" width="42" height="26" rx="7" fill="#52647a"/>
+              <rect x="420" y="288" width="42" height="26" rx="7" fill="#52647a"/>
+              <rect x="320" y="205" width="160" height="90" rx="21" fill="#e6f5ef" stroke="#08735d" stroke-width="3"/>
+              <rect x="414" y="218" width="42" height="64" rx="10" fill="#fff" stroke="#86bdad" stroke-width="2"/>
+              <path d="M476 238h24v-9l25 21-25 21v-9h-24z" fill="#08735d"/>
+              <circle cx="400" cy="250" r="5" fill="#08735d"/>
+            </g>
+          </svg>
+        </div>
+        <p id="odometry-status" role="status">En espera de una posición válida del carrito</p>
+      </article>
+      <div class="odometry-metrics" aria-label="Lecturas del vehículo completo">
+        <article><dl><dt>Posición X</dt><dd id="odometry-x">—</dd></dl><p>Coordenada en el plano local</p></article>
+        <article><dl><dt>Posición Y</dt><dd id="odometry-y">—</dd></dl><p>Coordenada en el plano local</p></article>
+        <article><dl><dt>Velocidad estimada</dt><dd id="odometry-speed">—</dd></dl><p>Calculada con los encoders</p></article>
+        <article><dl><dt>Rumbo</dt><dd id="odometry-heading">—</dd></dl><p>Orientación en el plano local</p></article>
+      </div>
+    </section>
+    <div class="dashboard" id="navigation-view" role="tabpanel" aria-labelledby="navigation-tab" hidden>
       <section class="vehicle" aria-label="Lecturas del carrito">
+        <article class="ultrasonic" aria-labelledby="ultrasonic-title">
+          <svg viewBox="0 0 96 54" aria-hidden="true">
+            <rect x="3" y="19" width="90" height="31" rx="6" fill="#e6f5ef" stroke="#08735d" stroke-width="2"/>
+            <circle cx="26" cy="34.5" r="10" fill="#f8fafc" stroke="#52647a" stroke-width="2"/>
+            <circle cx="70" cy="34.5" r="10" fill="#f8fafc" stroke="#52647a" stroke-width="2"/>
+            <path id="ultrasonic-cone" d="M24 13q24-14 48 0M34 17q14-8 28 0" fill="none" stroke="#08735d" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <div><h2 id="ultrasonic-title">Ultrasónico frontal</h2><dl><div><dt>Distancia al frente</dt><dd id="ultrasonic-distance">—</dd></div></dl></div>
+        </article>
         <section class="wheel-grid" aria-label="Lecturas por rueda">
           <article aria-labelledby="lf-title">
             <div class="card-title"><span class="badge">LF</span><h2 id="lf-title">Delantera izquierda</h2></div>
@@ -433,22 +483,6 @@
             </dl>
           </article>
         </section>
-      </section>
-    </div>
-    <section class="sensors-dashboard" id="sensors-view" role="tabpanel" aria-labelledby="sensors-tab" hidden>
-      <section class="sensor-summary" aria-label="Orientación y distancia frontal">
-        <article class="ultrasonic" aria-labelledby="ultrasonic-title">
-          <svg viewBox="0 0 96 54" aria-hidden="true">
-            <rect x="3" y="19" width="90" height="31" rx="6" fill="#e6f5ef" stroke="#08735d" stroke-width="2"/>
-            <circle cx="26" cy="34.5" r="10" fill="#f8fafc" stroke="#52647a" stroke-width="2"/>
-            <circle cx="70" cy="34.5" r="10" fill="#f8fafc" stroke="#52647a" stroke-width="2"/>
-            <path id="ultrasonic-cone" d="M24 13q24-14 48 0M34 17q14-8 28 0"
-                  fill="none" stroke="#08735d" stroke-width="2" stroke-linecap="round"/>
-          </svg>
-          <div><h2 id="ultrasonic-title">Ultrasónico frontal</h2>
-            <dl><div><dt>Distancia al frente</dt><dd id="ultrasonic-distance">—</dd></div></dl>
-          </div>
-        </article>
         <article class="imu" aria-labelledby="imu-title">
           <h2 id="imu-title">Giro relativo de la IMU</h2>
           <div class="imu-scene">
@@ -490,7 +524,7 @@
           </div>
         </article>
       </section>
-    </section>
+    </div>
     <section id="pid-view" role="tabpanel" aria-labelledby="pid-tab" hidden></section>
     <p class="note">330 RPM equivalen al 100 % de la barra. La posición parte de cero al arrancar la tarjeta. El signo indica el sentido de giro. Conversión de banco de 1132.1 cuentas por vuelta del eje de salida.</p>
   </main>

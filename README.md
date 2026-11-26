@@ -3,8 +3,10 @@
 Interfaz de odometría, sensores y supervisión PID en
 https://hub.kimi3d.com.
 
-El apartado Telemetría conserva el panel blanco de cuatro ruedas.
-Sensores reúne ultrasónico, rumbo y dos vistas LiDAR. El apartado PID agrega ganancias
+Odometría presenta el carrito completo, su posición X/Y y rumbo de la pose
+P1 del STM32, velocidad estimada y estado de control. Navegación reúne las
+cuatro ruedas, ultrasónico, giro relativo de la IMU y las dos vistas LiDAR
+con mapa y waypoints. El apartado PID agrega ganancias
 Kp, Ki y Kd por rueda, referencia, referencia con rampa, RPM medidas,
 error y duty. Error = referencia − medición.
 
@@ -74,8 +76,21 @@ es provisional hasta fijar la IMU sobre una base estable.
 actuales como cero de **esta sesión del navegador**. Requiere datos válidos
 y recientes de las cuatro ruedas, la posición y la IMU. No recalibra el
 sensor, cambia las ganancias, borra diagnósticos ni envía órdenes al vehículo.
-Las RPM continúan siendo medidas reales. Al cambiar el origen o el arranque
+El botón «Reset» aplica ese cero también a X/Y y rumbo de Odometría,
+usando la misma traslación y rotación local del mapa. Las RPM continúan
+siendo medidas reales. Al cambiar el origen o el arranque
 de la fuente se descarta este cero local.
+
+La posición y el rumbo de Odometría se muestran solo mientras P1 está
+vigente. Su giro es positivo en sentido antihorario; el giro relativo de
+la IMU conserva su convención positiva hacia la derecha. La velocidad
+longitudinal se estima con las cuatro RPM válidas y recientes, deshaciendo
+el signo de visualización y aplicando los signos físicos de avance de la
+odometría STM32. Usa la geometría P1 vigente (actualmente ruedas de 68 mm)
+o 68 mm cuando solo hay ruedas válidas. No mide velocidad sobre el piso ni
+compensa deslizamiento. Datos ausentes o vencidos muestran un guion, y una
+pose inválida oculta la orientación del dibujo. `#navigation` abre
+Navegación; `#sensors` conserva compatibilidad con el enlace anterior.
 
 El mapa aplica una traslación y rotación de vista. Los waypoints conservan
 sus coordenadas originales del STM32 al guardar, exportar o capturar con X;
@@ -84,7 +99,7 @@ El cero pausa «Grabar X»; vuelve a habilitarlo para continuar la captura.
 
 El firmware `drv8871-rear-pair` informa tres lazos: LF, RF y Traseros
 (LB+RB). El PID trasero usa el promedio explícito de las dos velocidades;
-Telemetría conserva las cuatro ruedas por separado. La ganancia y la
+Navegación conserva las cuatro ruedas por separado. La ganancia y la
 salida traseras corresponden a un solo driver compartido. Puede revisarse
 la vista con datos simulados abriendo `/?demo=rear-pair#pid` y pulsando
 Demostración. Este modo no envía comandos a la tarjeta.

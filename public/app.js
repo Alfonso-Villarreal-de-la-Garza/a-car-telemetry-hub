@@ -2,23 +2,23 @@ import { channels, countsPerTurn, lineReader, parseControlFrame, parseFrame, par
 import { mountPidView, updatePidView, clearPidView } from "./pid.js";
 import { directWifiUrl, startWirelessTelemetry, wirelessManualCaption } from "./wireless.js";
 import { DiagnosticHistory, diagnosticCaption, diagnosticWheelNames, parseDiagnostic, parseDiagnosticFrame } from "./diagnostics.js";
-import { mountWaypointEditor } from "./waypoints.js";
+import { createViewReference, mountWaypointEditor, rawHeadingToView, rawToView } from "./waypoints.js";
 import { ImuTracker } from "./imu.js";
 import { ESP_NOW_SERIAL_LINE_BYTES, startEspNowTelemetry } from "./espnow.js";
 
 mountPidView(document.getElementById("pid-view"));
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
 function showView() {
-  const selected = location.hash === "#pid" ? "pid" : location.hash === "#sensors" ? "sensors" : "telemetry";
-  for (const view of ["telemetry", "sensors", "pid"]) {
+  const selected = location.hash === "#pid" ? "pid" : ["#navigation", "#sensors"].includes(location.hash) ? "navigation" : "odometry";
+  for (const view of ["odometry", "navigation", "pid"]) {
     document.getElementById(`${view}-view`).hidden = view !== selected;
     document.getElementById(`${view}-tab`).setAttribute("aria-selected", String(view === selected));
   }
   document.getElementById("more-menu").open = false;
 }
 document.getElementById("pid-tab").addEventListener("click", () => { location.hash = "pid"; });
-document.getElementById("sensors-tab").addEventListener("click", () => { location.hash = "sensors"; });
-document.getElementById("telemetry-tab").addEventListener("click", () => { location.hash = "telemetry"; });
+document.getElementById("navigation-tab").addEventListener("click", () => { location.hash = "navigation"; });
+document.getElementById("odometry-tab").addEventListener("click", () => { location.hash = "odometry"; });
 window.addEventListener("hashchange", showView);
 showView();
 
@@ -221,6 +221,40 @@ byId("diagnostic-export").addEventListener("click", exportDiagnosticEvidence);
 diagnosticSelect.addEventListener("change", () => { selectedDiagnosticKey = diagnosticSelect.value; renderDiagnosticEvent(); });
 setInterval(renderDiagnostics, 500);
 
+function renderOdometry() {
+  const now = performance.now(), real = mode === "serial" || mode === "esp32";
+  const candidate = real ? waypointEditor.getCurrentRawPose?.() : null;
+  const pose = candidate?.valid === 1 && [candidate.x_mm, candidate.y_mm, candidate.heading_mdeg].every(Number.isFinite) ? candidate : null;
+  const point = pose ? rawToView({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }, wheelReference?.pose_origin) : null;
+  const angle = pose ? rawHeadingToView(pose.heading_mdeg / 1000, wheelReference?.pose_origin) : null;
+  byId("odometry-x").textContent = point ? `${decimal.format(point.x)} m` : "—";
+  byId("odometry-y").textContent = point ? `${decimal.format(point.y)} m` : "—";
+  byId("odometry-heading").textContent = angle === null ? "—" : `${heading.format(angle)}°`;
+  byId("odometry-heading").title = "Odometría P1 · giro antihorario positivo; independiente del giro relativo de la IMU";
+  const body = byId("odometry-car");
+  body.toggleAttribute("hidden", pose === null);
+  body.style.transform = angle === null ? "" : `rotate(${-angle}deg)`;
+  const freshWheels = real && lastWheelSnapshot && lastControl?.valid === 15 &&
+    now >= lastWheelSnapshot.receivedAt && now - lastWheelSnapshot.receivedAt < wheelReferenceMaxAgeMs &&
+    channels.every(channel => Number.isFinite(lastControl.readings[channel].rpm));
+  // Reported RPM already includes the configurable encoder sign. Undo it,
+  // then apply the physical forward signs used by STM32 odometry.c.
+  const forwardSigns = [-1, 1, -1, 1];
+  const diameter = pose ? pose.wheel_diameter_um / 1000000 : 0.068;
+  const velocity = freshWheels ? channels.reduce((sum, channel, index) => sum +
+    lastControl.readings[channel].rpm * lastControl.readings[channel].sign * forwardSigns[index], 0) / 4 * Math.PI * diameter / 60 : null;
+  byId("odometry-speed").textContent = velocity === null ? "—" : `${decimal.format(velocity)} m/s`;
+  byId("odometry-speed").title = "Velocidad longitudinal estimada con cuatro encoders; no mide deslizamiento sobre el piso";
+  const control = diagnosticControlIsFresh(now)
+    ? ["Desarmado", "Preparando controladores", "Motores activos", "Falla de motores"][lastControl.state] : "sin estado de control reciente";
+  const caption = byId("odometry-status");
+  caption.textContent = pose
+    ? `Odometría P1 · ${wheelReference?.pose_origin ? "vista relativa" : "pose vigente"} · giro antihorario + · ${control}`
+    : mode === "demo" ? "Demostración · sin pose P1 simulada" : `Sin posición P1 vigente · ${control}`;
+  caption.dataset.state = pose ? "live" : "waiting";
+}
+setInterval(renderOdometry, 100);
+
 function renderSensors(frame) {
   const error = frame?.headingError;
   const shownError = error == null ? null : Math.round(error * 10) / 10;
@@ -246,6 +280,7 @@ function renderCurrentSensors() {
   };
   renderSensors({ ...view, front: currentFront });
   updateZeroReferenceButton();
+  renderOdometry();
 }
 
 function clearSensors() {
@@ -292,6 +327,7 @@ function setMode(next) {
   disconnect.disabled = mode === "idle" || mode === "opening" || mode === "closing";
   renderDiagnostics();
   updateZeroReferenceButton();
+  renderOdometry();
 }
 
 function wheelSignature(control) {
@@ -360,6 +396,7 @@ function zeroReferences() {
   // All commits are synchronous after the same freshness/epoch checks.
   imu.zeroReference(now);
   wheelReference = { mode, boot_id: pose.boot_id, frame_seq: pose.frame_seq,
+    pose_origin: createViewReference(pose),
     wheel_diameter_um: pose.wheel_diameter_um, track_um: pose.track_um,
     imu_origin_seq: imu.view(now).origin_seq, imu_source: imu.source, signature: wheelSignature(lastControl),
     counts: Object.fromEntries(channels.map(channel => [channel, lastWheelSnapshot.frame.readings[channel].counts])) };
@@ -387,6 +424,7 @@ function clearReadings() {
   }
   renderDiagnostics();
   updateZeroReferenceButton();
+  renderOdometry();
 }
 
 function renderSpeed(display, rpm) {
@@ -421,6 +459,7 @@ function consumeControl(frame) {
   setStatus(`${states[frame.state]}${details}`, frame.state === 3 || frame.faults ? "error" : "live");
   renderDiagnostics();
   updateZeroReferenceButton();
+  renderOdometry();
 }
 
 function consume(line) {
@@ -431,6 +470,7 @@ function consume(line) {
   if (line.startsWith("@P1,")) {
     waypointEditor.acceptPose(line);
     checkReferenceEpoch(); updateZeroReferenceButton();
+    renderOdometry();
     return;
   }
   if (line.startsWith("@W1,")) {
@@ -528,12 +568,15 @@ function snapshotCallbacks(source) {
       renderDiagnostics();
     },
     onWaiting(message) {
-      clearReadings(); clearSensors(); setStatus(message, "waiting");
+      clearReadings();
+      if (!bridge) clearSensors();
+      setStatus(message, "waiting");
     },
     onDiagnostic(record, boot, deliveryAgeMs = 0) { consumeDiagnostic(record, source, boot, deliveryAgeMs); },
     onNavigation(value, deliveryAgeMs) {
       waypointEditor.acceptNavigation(value, { source, deliveryAgeMs });
       checkReferenceEpoch(); updateZeroReferenceButton();
+      renderOdometry();
     },
     onImu(value, deliveryAgeMs) { consumeImu(value, deliveryAgeMs, true, source); },
     onManual(manual, deliveryAgeMs) {
