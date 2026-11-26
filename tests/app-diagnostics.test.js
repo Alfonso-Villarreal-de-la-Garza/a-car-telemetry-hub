@@ -261,19 +261,26 @@ test("real wireless freshness keeps GUI wheel and PID data through transient res
   };
   const packet = (sequence, age_ms = 100) => ({ schema: 1, session: 42, sequence, age_ms, lines: lines(1000),
     manual: { connected: false, ble_guard: false, permission: 0, stm_state: 0, faults: 0, valid: 15, reason: 0, ack_age: 10 } });
-  socket.message(packet(7)); // The source deadline is t=900, not t=1000.
+  const trialStartedAt = h.clock.now;
+  for (let index = 0; index < 10; ++index) {
+    socket.message(packet(Math.min(index, 6)));
+    await advanceTo(trialStartedAt + (index + 1) * 200);
+  }
+  socket.message(packet(7)); // The source deadline remains 900 ms after this packet, not 1000 ms.
+  const liveAt = h.clock.now;
+  const advanceFromLive = elapsed => advanceTo(liveAt + elapsed);
   const values = () => [h.get("lf-counts").textContent, h.get("lf-rpm").textContent, h.get("lf-turns").textContent];
   const before = values(), pid = h.captures.pid, clears = h.captures.pidClears;
   assert.equal(before.every(value => value !== "—"), true);
   assert.ok(pid);
-  await advanceTo(200); socket.message(packet(8, 0xffffffff));
-  await advanceTo(400); socket.message(packet(6));
-  await advanceTo(800); socket.message(packet(7, 0));
-  await advanceTo(899);
+  await advanceFromLive(200); socket.message(packet(8, 0xffffffff));
+  await advanceFromLive(400); socket.message(packet(6));
+  await advanceFromLive(800); socket.message(packet(7, 0));
+  await advanceFromLive(899);
   assert.deepEqual(values(), before);
   assert.equal(h.captures.pid, pid);
   assert.equal(h.captures.pidClears, clears);
-  await advanceTo(900);
+  await advanceFromLive(900);
   assert.deepEqual(values(), ["—", "—", "—"]);
   assert.equal(h.captures.pid, null);
   socket.message(packet(8, 0));

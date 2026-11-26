@@ -19,6 +19,12 @@ a la red del vehículo. No requiere internet. El ESP32 sirve la interfaz
 y un endpoint de solo lectura, `/api/telemetry`, consultado aproximadamente
 cinco veces por segundo. No se agregan órdenes de movimiento a la GUI.
 
+HTTP se mantiene activo mientras se comprueba una nueva conexión WebSocket.
+El cambio requiere dos segundos de datos vigentes y secuencias que avancen;
+una conexión breve no reinicia los reintentos rápidos. Si vuelve a fallar,
+los intentos se espacian hasta diez segundos. Los límites de antigüedad de
+los sensores siguen aplicándose en ambos transportes.
+
 La respuesta reúne cuentas, estados A/B, errores de encoder, revoluciones
 por minuto, vueltas, salida PWM, referencias y ganancias del controlador.
 El estado de conexión del Xbox y de habilitación del STM32 se muestra en

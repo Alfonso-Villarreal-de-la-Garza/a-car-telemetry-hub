@@ -134,7 +134,7 @@ function harness({ fetchImpl } = {}) {
   const sockets = [], snapshots = [], waiting = [], transports = [];
   let requests = 0;
   class Socket {
-    constructor(url) { this.url = url; this.closed = false; sockets.push(this); }
+    constructor(url) { this.url = url; this.closed = false; this.createdAt = time.now; sockets.push(this); }
     message(value) { this.onmessage?.({ data: typeof value === "string" ? value : JSON.stringify(value) }); }
     fail() { this.onclose?.({}); }
     close() { this.closed = true; this.onclose?.({}); }
@@ -152,16 +152,34 @@ function harness({ fetchImpl } = {}) {
   return { time, sockets, snapshots, waiting, transports, options, requests: () => requests };
 }
 
-test("WebSocket upgrades same-origin read-only telemetry and cancels polling", async () => {
+async function establishLive(h, { sequence = 100, finalAgeMs = 100 } = {}) {
+  const socket = h.sockets.at(-1);
+  socket.message(sample({ sequence: sequence - 10 }));
+  for (let index = 1; index <= 10; ++index) {
+    if (index === 10) {
+      await h.time.tick(199);
+      assert.equal(h.transports.at(-1), "polling"); // 1999 ms with many advancing packets still cannot promote.
+      await h.time.tick(1);
+    } else await h.time.tick(200);
+    socket.message(sample({ sequence: sequence - 10 + index, age_ms: index === 10 ? finalAgeMs : 100 }));
+  }
+  await h.time.flush();
+  assert.equal(h.transports.at(-1), "websocket");
+  return socket;
+}
+
+test("WebSocket proves continuous health before upgrading same-origin telemetry and cancelling polling", async () => {
   const h = harness();
   const connection = startWirelessTelemetry(h.options);
   await h.time.flush();
   assert.equal(h.sockets[0].url, "ws://192.168.4.1/ws");
-  h.sockets[0].message(sample({ sequence: 9 }));
+  await establishLive(h);
+  const requests = h.requests();
+  assert.ok(requests > 1);
   await h.time.tick(400);
   assert.deepEqual(h.transports, ["polling", "websocket"]);
-  assert.equal(h.requests(), 1);
-  assert.equal(h.snapshots.at(-1)[0].sequence, 9);
+  assert.equal(h.requests(), requests);
+  assert.equal(h.snapshots.at(-1)[0].sequence, 100);
   connection.stop();
   assert.equal(h.sockets[0].closed, true);
   assert.equal(h.time.tasks.size, 0);
@@ -171,11 +189,12 @@ test("WebSocket failures fall back to HTTP and reconnect with bounded backoff", 
   const h = harness();
   const connection = startWirelessTelemetry(h.options);
   await h.time.flush();
-  h.sockets[0].message(sample({ sequence: 20 }));
+  await establishLive(h);
+  const requests = h.requests();
   h.sockets[0].fail();
   await h.time.tick(0);
   assert.deepEqual(h.transports, ["polling", "websocket", "polling"]);
-  assert.equal(h.requests(), 2);
+  assert.equal(h.requests(), requests + 1);
   await h.time.tick(1000);
   assert.equal(h.sockets.length, 2);
   h.sockets[1].fail();
@@ -190,7 +209,7 @@ test("a silent WebSocket expires source data then switches to polling", async ()
   const h = harness();
   const connection = startWirelessTelemetry(h.options);
   await h.time.flush();
-  h.sockets[0].message(sample({ age_ms: 900, sequence: 50 }));
+  await establishLive(h, { finalAgeMs: 900 });
   await h.time.tick(100);
   assert.match(h.waiting.at(-1), /sin datos recientes/);
   await h.time.tick(1400);
@@ -206,6 +225,190 @@ test("unsupported WebSocket handshake times out and keeps polling", async () => 
   assert.equal(h.sockets[0].closed, true);
   assert.ok(h.requests() > 1);
   assert.equal(h.transports.includes("websocket"), false);
+  connection.stop();
+});
+
+test("short WebSocket bursts keep HTTP active and retain exponential reconnect backoff", async () => {
+  const h = harness();
+  const connection = startWirelessTelemetry(h.options);
+  const attemptTimes = [0];
+  for (const delay of [1000, 2000, 4000, 8000, 10000, 10000]) {
+    h.sockets.at(-1).message(sample({ sequence: 1000 }));
+    h.sockets.at(-1).fail();
+    const count = h.sockets.length;
+    await h.time.tick(delay - 1);
+    assert.equal(h.sockets.length, count);
+    await h.time.tick(1);
+    attemptTimes.push(h.sockets.at(-1).createdAt);
+  }
+  assert.deepEqual(attemptTimes, [0, 1000, 3000, 7000, 15000, 25000, 35000]);
+  assert.deepEqual(h.transports, ["polling"]);
+  assert.ok(h.requests() > 20);
+  connection.stop();
+  assert.equal(h.time.tasks.size, 0);
+});
+
+test("only ten continuous healthy LIVE seconds reset reconnect backoff", async () => {
+  const h = harness();
+  const connection = startWirelessTelemetry(h.options);
+  h.sockets[0].fail();
+  await h.time.tick(1000);
+  let socket = await establishLive(h, { sequence: 1000 });
+  for (let index = 1; index <= 49; ++index) {
+    await h.time.tick(200);
+    socket.message(sample({ sequence: 1000 + index }));
+  }
+  socket.fail(); // 9.8 seconds LIVE must retain the two-second retry.
+  await h.time.tick(1999);
+  assert.equal(h.sockets.length, 2);
+  await h.time.tick(1);
+  socket = await establishLive(h, { sequence: 2000 });
+  for (let index = 1; index <= 50; ++index) {
+    await h.time.tick(200);
+    socket.message(sample({ sequence: 2000 + index }));
+  }
+  socket.fail();
+  const count = h.sockets.length;
+  await h.time.tick(999);
+  assert.equal(h.sockets.length, count);
+  await h.time.tick(1);
+  assert.equal(h.sockets.length, count + 1);
+  connection.stop();
+});
+
+test("first schema packet ends handshake wait but cannot renew the five-second probation limit", async () => {
+  const h = harness();
+  const connection = startWirelessTelemetry(h.options);
+  await h.time.tick(1900);
+  const socket = h.sockets[0];
+  socket.message({ schema: 1, error: "waiting_for_stm32" });
+  for (let index = 0; index < 4; ++index) {
+    await h.time.tick(1000);
+    assert.equal(socket.closed, false);
+    socket.message({ schema: 1, error: "waiting_for_stm32" });
+  }
+  await h.time.tick(999);
+  assert.equal(socket.closed, false);
+  await h.time.tick(1);
+  assert.equal(socket.closed, true);
+  assert.deepEqual(h.transports, ["polling"]);
+  connection.stop();
+  assert.equal(h.time.tasks.size, 0);
+});
+
+test("probation has a silence watchdog and stop cancels pending probation and retries", async () => {
+  for (const stopDuringProbation of [false, true]) {
+    const h = harness();
+    const connection = startWirelessTelemetry(h.options);
+    h.sockets[0].message(sample());
+    if (stopDuringProbation) connection.stop();
+    else {
+      await h.time.tick(1499);
+      assert.equal(h.sockets[0].closed, false);
+      await h.time.tick(1);
+      assert.equal(h.sockets[0].closed, true);
+      connection.stop();
+    }
+    const count = h.sockets.length;
+    assert.equal(h.time.tasks.size, 0);
+    await h.time.tick(10000);
+    assert.equal(h.sockets.length, count);
+    assert.deepEqual(h.transports, ["polling"]);
+  }
+});
+
+test("duplicates, stale, and replayed probation packets cannot promote or emit auxiliary data", async () => {
+  for (const packet of [index => sample({ sequence: 1000 }),
+    index => sample({ sequence: 1000 + index, age_ms: 1000 }),
+    index => sample({ sequence: 1000 - index })]) {
+    const h = harness();
+    const auxiliary = [];
+    const connection = startWirelessTelemetry({ ...h.options, onImu: value => auxiliary.push(value) });
+    for (let index = 0; index <= 15; ++index) {
+      h.sockets[0].message({ ...packet(index), imu: { age_ms: 0 } });
+      await h.time.tick(200);
+    }
+    assert.deepEqual(h.transports, ["polling"]);
+    assert.equal(auxiliary.length, 0);
+    assert.ok(h.snapshots.every(([snapshot]) => snapshot.sequence < 1000));
+    connection.stop();
+  }
+});
+
+test("HTTP data overtaking probation prevents old WebSocket auxiliary callbacks and promotion", async () => {
+  const h = harness();
+  const auxiliary = [];
+  const connection = startWirelessTelemetry({ ...h.options, onImu: value => auxiliary.push(value) });
+  for (let index = 0; index <= 10; ++index) {
+    h.sockets[0].message({ ...sample({ sequence: index }), imu: { age_ms: 0 } });
+    if (index < 10) await h.time.tick(200);
+  }
+  assert.deepEqual(h.transports, ["polling"]);
+  assert.equal(auxiliary.length, 0);
+  assert.ok(h.snapshots.at(-1)[0].sequence > 10);
+  h.sockets[0].message({ ...sample({ sequence: 1000 }), imu: { age_ms: 0 } });
+  assert.deepEqual(h.transports, ["polling", "websocket"]);
+  assert.equal(auxiliary.length, 1);
+  assert.equal(h.snapshots.at(-1)[0].sequence, 1000);
+  connection.stop();
+});
+
+test("fresh equal HTTP and probation sequences can promote without replaying the wheel snapshot", async () => {
+  let h;
+  h = harness({ fetchImpl: async () => ({ ok: true,
+    json: async () => sample({ sequence: 100 + Math.floor(h.time.now / 200) }) }) });
+  const connection = startWirelessTelemetry(h.options);
+  await establishLive(h, { sequence: 110 });
+  assert.equal(h.snapshots.at(-1)[0].sequence, 110);
+  assert.equal(h.snapshots.filter(([snapshot]) => snapshot.sequence === 110).length, 1);
+  connection.stop();
+});
+
+test("a freshness gap or source restart requires a new full probation interval", async () => {
+  for (const change of ["expiry", "session", "stm-clock"]) {
+    const h = harness({ fetchImpl: () => new Promise(() => {}) });
+    const connection = startWirelessTelemetry(h.options);
+    const socket = h.sockets[0];
+    for (let index = 0; index <= 4; ++index) {
+      socket.message(sample({ sequence: 1000 + index }));
+      if (index < 4) await h.time.tick(200);
+    }
+    await h.time.tick(change === "expiry" ? 900 : 200);
+    const packet = index => sample({ sequence: 1100 + index,
+      ...(change === "session" ? { session: 43 } : {}),
+      ...(change === "stm-clock" ? { lines: sample().lines.map(line => line.replace("t=1234", "t=0")) } : {}) });
+    socket.message(packet(0));
+    for (let index = 1; index <= 10; ++index) {
+      await h.time.tick(200);
+      socket.message(packet(index));
+      assert.equal(h.transports.at(-1), index === 10 ? "websocket" : "polling", change);
+    }
+    connection.stop();
+  }
+});
+
+test("invalid LIVE packets restart the ten-second health period before resetting backoff", async () => {
+  const h = harness();
+  const connection = startWirelessTelemetry(h.options);
+  h.sockets[0].fail();
+  await h.time.tick(1000);
+  const socket = await establishLive(h, { sequence: 1000 });
+  let sequence = 1000;
+  for (let index = 0; index < 45; ++index) {
+    await h.time.tick(200);
+    socket.message(sample({ sequence: ++sequence }));
+  }
+  socket.message({ schema: 1, error: "waiting_for_stm32" });
+  socket.message(sample({ sequence: ++sequence }));
+  for (let index = 0; index < 45; ++index) {
+    await h.time.tick(200);
+    socket.message(sample({ sequence: ++sequence }));
+  }
+  socket.fail();
+  await h.time.tick(1999);
+  assert.equal(h.sockets.length, 2);
+  await h.time.tick(1);
+  assert.equal(h.sockets.length, 3);
   connection.stop();
 });
 
@@ -254,6 +457,7 @@ test("optional diagnostic JSON remains compatible and tracks changing current ob
   const h = harness();
   const records = [];
   const connection = startWirelessTelemetry({ ...h.options, onDiagnostic: value => records.push(value) });
+  await establishLive(h);
   h.sockets[0].message({ schema: 1, error: "waiting_for_stm32", diagnostic: diagnostic() });
   h.sockets[0].message({ schema: 1, error: "waiting_for_stm32", diagnostic: diagnostic({ live_drivers: 1, recovery_ready: 0 }) });
   assert.equal(records.length, 2);
@@ -270,19 +474,22 @@ test("navigation metadata survives missing wheel telemetry with conservative del
   const connection = startWirelessTelemetry({ ...h.options, onNavigation: (...args) => records.push(args) });
   await h.time.flush();
   assert.deepEqual(records[0], [navigation, 0]);
+  await establishLive(h);
+  const before = records.length;
   h.sockets[0].message({ schema: 1, error: "waiting_for_stm32", navigation });
-  assert.deepEqual(records[1], [navigation, 0]);
-  assert.equal(h.snapshots.length, 0);
+  assert.deepEqual(records.at(-1), [navigation, 0]);
+  assert.equal(records.length, before + 1);
+  assert.equal(h.snapshots.length, 1);
   connection.stop();
   h.sockets[0].message({ schema: 1, navigation });
-  assert.equal(records.length, 2);
+  assert.equal(records.length, before + 1);
 });
 
 test("an aborted HTTP response cannot overwrite a newer WebSocket snapshot", async () => {
   let resolveFetch;
   const h = harness({ fetchImpl: () => new Promise(resolve => { resolveFetch = resolve; }) });
   const connection = startWirelessTelemetry(h.options);
-  h.sockets[0].message(sample({ sequence: 100 }));
+  await establishLive(h, { sequence: 100 });
   resolveFetch({ ok: true, json: async () => sample({ sequence: 101 }) });
   await h.time.flush();
   assert.equal(h.snapshots.length, 1);
@@ -310,7 +517,7 @@ test("polling request timeout aborts and retries without concurrent requests", a
 test("invalid or replayed responses preserve a prior fresh snapshot only until its original deadline", async () => {
   const h = harness({ fetchImpl: () => new Promise(() => {}) });
   const connection = startWirelessTelemetry(h.options);
-  h.sockets[0].message(sample({ sequence: 20 })); // Expires at t=900.
+  await establishLive(h, { sequence: 20 }); // Expires 900 ms after promotion.
   for (const value of [sample({ sequence: 21, age_ms: 0xffffffff }), sample({ sequence: 19 }),
     { schema: 1, error: "waiting_for_stm32" }]) {
     await h.time.tick(200);
@@ -334,7 +541,7 @@ test("transient HTTP fallback failures do not blank fresh data and a new sample 
       : Promise.reject(new Error("transient transport failure"));
   } });
   const connection = startWirelessTelemetry(h.options);
-  h.sockets[0].message(sample({ sequence: 20 }));
+  await establishLive(h, { sequence: 20 });
   await h.time.tick(200);
   h.sockets[0].fail();
   await h.time.tick(200);
@@ -345,7 +552,7 @@ test("transient HTTP fallback failures do not blank fresh data and a new sample 
   await h.time.tick(200);
   assert.equal(h.snapshots.at(-1)[0].sequence, 21);
   assert.equal(h.waiting.length, 0);
-  await h.time.tick(899); // Cached repeats must still expire at t=1500.
+  await h.time.tick(899); // Cached repeats expire 900 ms after recovery.
   assert.equal(h.waiting.length, 0);
   await h.time.tick(1);
   assert.match(h.waiting.at(-1), /sin datos recientes|telemetría detenida/);
@@ -355,7 +562,7 @@ test("transient HTTP fallback failures do not blank fresh data and a new sample 
 test("cached duplicate packets and invalid packets never postpone source expiration", async () => {
   const h = harness({ fetchImpl: () => new Promise(() => {}) });
   const connection = startWirelessTelemetry(h.options);
-  h.sockets[0].message(sample({ sequence: 20 }));
+  await establishLive(h, { sequence: 20 });
   for (let index = 0; index < 4; index++) {
     await h.time.tick(200);
     h.sockets[0].message(sample({ sequence: 20, age_ms: 0 }));
@@ -397,6 +604,9 @@ test("optional IMU reaches its independent callback over HTTP and WebSocket with
   resolveFetch({ ok: false, json: async () => ({ schema: 1, imu, error: "waiting_for_stm32" }) });
   await h.time.flush();
   assert.deepEqual(records[0], [imu, 100]);
+  h.sockets[0].message({ schema: 1, imu, error: "waiting_for_stm32" });
+  assert.equal(records.length, 1); // A trial socket cannot override HTTP auxiliary data.
+  await establishLive(h);
   h.sockets[0].message({ schema: 1, imu, error: "waiting_for_stm32" });
   assert.deepEqual(records[1], [imu, 0]);
   h.sockets[0].message({ schema: 1, imu: null, error: "waiting_for_stm32" });

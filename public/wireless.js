@@ -88,8 +88,9 @@ export function startWirelessTelemetry({
 } = {}) {
   const tracker = new WirelessSnapshotTracker();
   let stopped = false, socket = null, socketLive = false, polling = true;
-  let pollTimer, retryTimer, watchdogTimer, connectTimer, requestTimer, controller;
+  let pollTimer, retryTimer, watchdogTimer, connectTimer, probationTimer, requestTimer, controller;
   let retryDelay = 1000, lastSocketMessage = null, pollEpoch = 0;
+  let socketHealth = null;
   // A failed packet cannot invalidate a different, still-fresh snapshot.
   const waiting = reason => { if (!stopped && !tracker.isFresh(clock())) onWaiting?.(reason); };
   const clear = timer => { if (timer !== undefined) clearTimeoutImpl(timer); };
@@ -149,8 +150,8 @@ export function startWirelessTelemetry({
   }
   function failSocket(activeSocket) {
     if (activeSocket !== socket) return;
-    socket = null; socketLive = false; lastSocketMessage = null;
-    clear(connectTimer);
+    socket = null; socketLive = false; lastSocketMessage = null; socketHealth = null;
+    clear(connectTimer); clear(probationTimer);
     // Detach handlers before close: one failure schedules only one reconnect.
     activeSocket.onopen = activeSocket.onmessage = activeSocket.onerror = activeSocket.onclose = null;
     try { activeSocket.close(); } catch {}
@@ -164,6 +165,7 @@ export function startWirelessTelemetry({
       endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
       const activeSocket = new webSocketImpl(endpoint.href);
       socket = activeSocket;
+      socketHealth = { tracker: new WirelessSnapshotTracker(), since: null, distinct: 0 };
       connectTimer = setTimeoutImpl(() => failSocket(activeSocket), 2000);
       activeSocket.onmessage = event => {
         if (stopped || socket !== activeSocket) return;
@@ -171,11 +173,37 @@ export function startWirelessTelemetry({
         let value;
         try { value = JSON.parse(event.data); } catch { failSocket(activeSocket); return; }
         if (value?.schema !== 1) { failSocket(activeSocket); return; }
-        lastSocketMessage = clock();
+        const now = clock();
+        if (lastSocketMessage === null) {
+          clear(connectTimer);
+          // The first packet ends the handshake wait, not the health trial.
+          probationTimer = setTimeoutImpl(() => failSocket(activeSocket), 5000);
+        }
+        lastSocketMessage = now;
+        const wasFresh = socketHealth.tracker.isFresh(now);
+        const result = socketHealth.tracker.accept(value, now);
+        const healthy = result.kind === "fresh" || result.kind === "same";
+        if (!healthy) {
+          socketHealth.since = null; socketHealth.distinct = 0;
+        } else if (socketHealth.since === null || !wasFresh || result.reset) {
+          socketHealth.since = now; socketHealth.distinct = 1;
+        } else if (result.kind === "fresh") {
+          socketHealth.distinct = Math.min(3, socketHealth.distinct + 1);
+        }
         if (!socketLive) {
-          socketLive = true; polling = false; retryDelay = 1000; ++pollEpoch;
-          clear(connectTimer); clear(pollTimer); controller?.abort();
+          if (!healthy || now - socketHealth.since < 2000 || socketHealth.distinct < 3) return;
+          // HTTP may have overtaken the trial stream. Check a bounded copy so
+          // probation cannot replace current data or emit older auxiliary data.
+          const promotionTracker = Object.assign(new WirelessSnapshotTracker(), tracker,
+            { retiredSessions: [...tracker.retiredSessions] });
+          const promotion = promotionTracker.accept(value, now);
+          if (promotion.kind !== "fresh" && promotion.kind !== "same") return;
+          socketLive = true; polling = false; ++pollEpoch;
+          socketHealth.since = now;
+          clear(probationTimer); clear(pollTimer); controller?.abort();
           onTransport("websocket");
+        } else if (healthy && now - socketHealth.since >= 10000) {
+          retryDelay = 1000;
         }
         accept(value);
       };
@@ -184,8 +212,12 @@ export function startWirelessTelemetry({
   }
   function watchdog() {
     if (stopped) return;
-    if (tracker.snapshot && !tracker.isFresh(clock())) waiting("Wi-Fi conectado · sin datos recientes");
-    if (socket && socketLive && clock() - lastSocketMessage >= 1500) failSocket(socket);
+    const now = clock();
+    if (tracker.snapshot && !tracker.isFresh(now)) waiting("Wi-Fi conectado · sin datos recientes");
+    if (socketHealth && !socketHealth.tracker.isFresh(now)) {
+      socketHealth.since = null; socketHealth.distinct = 0;
+    }
+    if (socket && lastSocketMessage !== null && now - lastSocketMessage >= 1500) failSocket(socket);
     watchdogTimer = setTimeoutImpl(watchdog, 100);
   }
   onTransport("polling");
@@ -194,13 +226,13 @@ export function startWirelessTelemetry({
     stop() {
       if (stopped) return;
       stopped = true;
-      for (const timer of [pollTimer, retryTimer, watchdogTimer, connectTimer, requestTimer]) clear(timer);
+      for (const timer of [pollTimer, retryTimer, watchdogTimer, connectTimer, probationTimer, requestTimer]) clear(timer);
       controller?.abort();
       if (socket) {
         socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
         try { socket.close(); } catch {}
       }
-      socket = null;
+      socket = null; socketHealth = null;
     },
   };
 }
