@@ -84,6 +84,25 @@ export class ImuTracker {
     this.reference = { frame: frameKey(this.observation), source: this.source, yaw: this.observation.yaw_mdeg };
     return true;
   }
+  // Explicitly bounded local display zero; measurement freshness is unchanged.
+  prepareDisplayedReferenceZero(now, maxAgeMs = 5000) {
+    const record = this.observation, source = this.source, expiresAt = this.expiresAt;
+    const ageMs = IMU_MAX_AGE_MS + now - expiresAt;
+    if (!Number.isFinite(now) || !record || !headingValid(record) || !Number.isFinite(expiresAt) ||
+        !Number.isFinite(maxAgeMs) || maxAgeMs <= 0 || maxAgeMs > 5000 || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= maxAgeMs)
+      return { ok: false };
+    const previousReference = this.reference;
+    let committed = false;
+    const ready = () => !committed && this.observation === record && this.source === source && this.expiresAt === expiresAt;
+    return { ok: true, record: { ...record }, source, expiresAt, ageMs, ready,
+      commit: () => {
+        if (!ready()) return false;
+        this.reference = { frame: frameKey(record), source, yaw: record.yaw_mdeg };
+        committed = true; return true;
+      },
+      rollback: () => { if (committed) { this.reference = previousReference; committed = false; } },
+    };
+  }
   resetReference() { const existed = this.reference !== null; this.reference = null; return existed; }
   accept(value, now, extraAgeMs = 0, source = "usb") {
     const record = typeof value === "string" ? parseImuFrame(value) : validateImuRecord(value);

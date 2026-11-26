@@ -168,3 +168,89 @@ test("heading presentation never promotes an uncalibrated, invalid, missing-refe
   assert.equal(tracker.headingPresentation(500).headingError, 0);
   tracker.disconnect(); assert.equal(tracker.headingPresentation(500), null);
 });
+
+test("displayed IMU zero accepts a 600 ms reading without changing raw values or fresh-only gates", () => {
+  const tracker = new ImuTracker(); tracker.accept(sample(), 0, 0, "espnow");
+  const raw = structuredClone(tracker.record), expiry = tracker.expiresAt;
+  assert.equal(tracker.fresh(600), false);
+  assert.equal(tracker.canZeroReference(600), false);
+  assert.equal(tracker.zeroReference(600), false);
+  const plan = tracker.prepareDisplayedReferenceZero(600);
+  assert.equal(plan.ok, true); assert.equal(plan.ageMs, 615);
+  assert.equal(plan.source, "espnow"); assert.equal(plan.expiresAt, expiry);
+  assert.deepEqual(plan.record, raw); assert.equal(plan.ready(), true);
+  plan.record.yaw_mdeg = -123000; // Returned metadata is a copy, not the raw sample.
+  assert.equal(plan.commit(), true); assert.equal(plan.ready(), false);
+  assert.equal(plan.commit(), false);
+  assert.equal(tracker.headingPresentation(600).headingError, 0);
+  assert.equal(tracker.view(600).valid, false); assert.equal(tracker.view(600).headingError, null);
+  assert.equal(tracker.canZeroReference(600), false);
+  assert.deepEqual(tracker.record, raw); assert.equal(tracker.expiresAt, expiry);
+  tracker.accept(sample(), 700, 0, "espnow");
+  assert.equal(tracker.expiresAt, expiry);
+  assert.equal(tracker.headingPresentation(700).age_ms, 715);
+  assert.equal(tracker.prepareDisplayedReferenceZero(4984).ok, true);
+  assert.equal(tracker.prepareDisplayedReferenceZero(4985).ok, false);
+  tracker.accept(sample(), 5100, 0, "espnow");
+  assert.equal(tracker.expiresAt, expiry);
+  assert.equal(tracker.prepareDisplayedReferenceZero(5100).ok, false);
+});
+
+test("displayed IMU zero uses raw yaw for repeated zeros and rollback restores the prior reference", () => {
+  const tracker = new ImuTracker(); tracker.accept(sample({ yaw_mdeg: 170000 }), 0);
+  const initial = tracker.prepareDisplayedReferenceZero(600);
+  assert.equal(initial.commit(), true);
+  assert.equal(tracker.prepareDisplayedReferenceZero(650).commit(), true);
+  tracker.accept(sample({ seq: 11, time_ms: 1100, yaw_mdeg: -170000 }), 700);
+  assert.equal(tracker.headingPresentation(1300).headingError, 20);
+  const raw = structuredClone(tracker.record), expiry = tracker.expiresAt;
+  const next = tracker.prepareDisplayedReferenceZero(1300);
+  assert.equal(next.commit(), true);
+  assert.equal(tracker.headingPresentation(1300).headingError, 0);
+  next.rollback(); next.rollback();
+  assert.equal(tracker.headingPresentation(1300).headingError, 20);
+  assert.deepEqual(tracker.record, raw); assert.equal(tracker.expiresAt, expiry);
+  assert.equal(tracker.prepareDisplayedReferenceZero(1350).commit(), true);
+  tracker.accept(sample({ seq: 12, time_ms: 1200, yaw_mdeg: -150000 }), 1400);
+  assert.equal(tracker.headingPresentation(2000).headingError, 20);
+});
+
+test("displayed IMU zero rejects invalid, future and expired readings or bounds without mutation", () => {
+  const tracker = new ImuTracker(); tracker.accept(sample(), 1000);
+  const raw = structuredClone(tracker.record), expiry = tracker.expiresAt;
+  for (const now of [NaN, Infinity, -Infinity, 984, 5985, 10000]) {
+    assert.equal(tracker.prepareDisplayedReferenceZero(now).ok, false);
+  }
+  for (const bound of [NaN, Infinity, -1, 0, 5001, 15]) {
+    assert.equal(tracker.prepareDisplayedReferenceZero(1000, bound).ok, false);
+  }
+  assert.equal(tracker.reference, null);
+  assert.deepEqual(tracker.record, raw); assert.equal(tracker.expiresAt, expiry);
+  for (const changes of [{ flags: 7, calibration: 0 }, { flags: 7, calibration: 1 },
+    { flags: 15, fault: 2 }, { flags: 15, origin_seq: 0 }, { flags: 0, boot_id: 0, origin_seq: 0 }]) {
+    const invalid = new ImuTracker(); invalid.accept(sample(changes), 0);
+    assert.equal(invalid.prepareDisplayedReferenceZero(600).ok, false);
+    assert.equal(invalid.reference, null);
+  }
+  const absent = new ImuTracker();
+  assert.equal(absent.prepareDisplayedReferenceZero(0).ok, false);
+  tracker.disconnect(); assert.equal(tracker.prepareDisplayedReferenceZero(1600).ok, false);
+});
+
+test("a displayed IMU zero plan cannot commit after its record, source or deadline changes", () => {
+  for (const mutate of [
+    tracker => tracker.accept(sample({ seq: 11, time_ms: 1100 }), 700),
+    tracker => tracker.accept(sample(), 700, 0, "wifi"),
+    tracker => tracker.accept(sample(), 700, 1000),
+    tracker => tracker.disconnect(),
+  ]) {
+    const tracker = new ImuTracker(); tracker.accept(sample(), 0);
+    const plan = tracker.prepareDisplayedReferenceZero(600);
+    assert.equal(plan.ok, true); mutate(tracker);
+    const raw = structuredClone(tracker.record), expiry = tracker.expiresAt, reference = tracker.reference;
+    assert.equal(plan.ready(), false); assert.equal(plan.commit(), false);
+    plan.rollback();
+    assert.equal(tracker.reference, reference);
+    assert.deepEqual(tracker.record, raw); assert.equal(tracker.expiresAt, expiry);
+  }
+});

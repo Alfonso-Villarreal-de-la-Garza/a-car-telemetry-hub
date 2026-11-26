@@ -405,9 +405,21 @@ function resetLocalReferences() {
   renderCurrentSensors();
 }
 
+function telemetrySource() {
+  return mode === "serial" ? serialBridgeActive ? "espnow" : "usb" : mode === "esp32" ? "wifi" : null;
+}
+
+function associateWheelEpoch(now = performance.now()) {
+  const sample = waypointEditor.getDisplayedReferenceSample?.(now), wheel = lastWheelSnapshot;
+  if (!sample || !wheel || sample.source !== wheel.source || wheel.boot_id !== null || wheel.frame_seq !== null ||
+      !Number.isFinite(now - wheel.receivedAt) || now - wheel.receivedAt < 0 || now - wheel.receivedAt >= PRESENTATION_MAX_AGE_MS) return;
+  Object.assign(wheel, { boot_id: sample.pose.boot_id, frame_seq: sample.pose.frame_seq,
+    wheel_diameter_um: sample.pose.wheel_diameter_um, track_um: sample.pose.track_um });
+}
+
 function checkReferenceEpoch() {
   if (!wheelReference) return;
-  const pose = waypointEditor.getCurrentRawPose?.(), observation = imu.observation;
+  const pose = waypointEditor.getDisplayedReferenceSample?.()?.pose, observation = imu.observation;
   if (wheelReference.mode !== mode || wheelReference.imu_source !== imu.source ||
       (pose && (pose.boot_id !== wheelReference.boot_id || pose.frame_seq !== wheelReference.frame_seq ||
       pose.wheel_diameter_um !== wheelReference.wheel_diameter_um || pose.track_um !== wheelReference.track_um)) ||
@@ -416,20 +428,30 @@ function checkReferenceEpoch() {
   }
 }
 
-function referenceProblem(now = performance.now()) {
-  if (mode !== "serial" && mode !== "esp32") return "Conecta datos reales del carrito.";
-  if (!lastWheelSnapshot || !lastControl || !Number.isInteger(lastControl.time) || previous?.time !== lastControl.time || lastControl.valid !== 15 ||
-      now - lastWheelSnapshot.receivedAt >= wheelReferenceMaxAgeMs || now < lastWheelSnapshot.receivedAt) return "Espera las cuatro lecturas recientes de las ruedas.";
-  if (!imu.canZeroReference(now)) return "Espera una IMU calibrada con un ángulo válido y reciente.";
-  const pose = waypointEditor.getCurrentRawPose?.(), view = imu.view(now);
-  if (!pose || pose.boot_id !== view.boot_id || pose.boot_id !== lastWheelSnapshot.boot_id ||
-      pose.frame_seq !== lastWheelSnapshot.frame_seq || !waypointEditor.canZeroReference?.()) return "Espera posición reciente y alinea el origen de la ruta.";
-  // These two timestamps share the STM32 clock; view.age_ms already includes
-  // source, transport and browser age, with no ESP/browser clock subtraction.
-  const wheelAge = view.age_ms + ((view.time_ms - lastControl.time) | 0);
-  if (wheelAge < 0 || wheelAge >= wheelReferenceMaxAgeMs) return "Espera las cuatro lecturas recientes de las ruedas.";
-  return null;
+function prepareLocalReference(now = performance.now()) {
+  const fail = problem => ({ ok: false, problem });
+  const source = telemetrySource(), wheel = lastWheelSnapshot, control = wheel?.control;
+  if (!source) return fail("Conecta datos reales del carrito.");
+  const age = wheel ? now - wheel.receivedAt : NaN;
+  if (!wheel || !control || wheel.source !== source || !Number.isFinite(age) || age < 0 || age >= PRESENTATION_MAX_AGE_MS ||
+      !lastControl || lastControl !== control || previous?.time !== control.time ||
+      !Number.isInteger(control.time) || wheel.frame.time !== control.time || control.valid !== 15 ||
+      !channels.every(channel => Number.isSafeInteger(wheel.frame.readings[channel].counts) && Number.isFinite(control.readings[channel].rpm)))
+    return fail("Espera las cuatro lecturas mostradas de menos de cinco segundos.");
+  const map = waypointEditor.prepareDisplayedReferenceZero?.(now);
+  if (!map?.ok) return fail(map?.message || "Espera posición mostrada y alinea el origen de la ruta.");
+  const heading = imu.prepareDisplayedReferenceZero(now, PRESENTATION_MAX_AGE_MS);
+  if (!heading.ok || !Number.isFinite(readImuPresentation(now).headingError))
+    return fail("Espera una IMU calibrada y mostrada de menos de cinco segundos.");
+  const pose = map.pose;
+  if (map.source !== source || heading.source !== source || pose.boot_id !== heading.record.boot_id ||
+      pose.boot_id !== wheel.boot_id || pose.frame_seq !== wheel.frame_seq ||
+      pose.wheel_diameter_um !== wheel.wheel_diameter_um || pose.track_um !== wheel.track_um)
+    return fail("Las lecturas pertenecen a referencias distintas; espera datos compatibles del carrito.");
+  return { ok: true, wheel, control, pose, heading, map, source };
 }
+
+function referenceProblem(now = performance.now()) { const plan = prepareLocalReference(now); return plan.ok ? null : plan.problem; }
 
 function updateZeroReferenceButton() {
   const problem = referenceProblem();
@@ -438,18 +460,23 @@ function updateZeroReferenceButton() {
 }
 
 function zeroReferences() {
-  const now = performance.now(), problem = referenceProblem(now);
-  if (problem) { setStatus(problem, "waiting"); return false; }
-  const pose = waypointEditor.getCurrentRawPose(), result = waypointEditor.zeroReference();
-  if (!result.ok) { setStatus(result.message, "waiting"); return false; }
-  // All commits are synchronous after the same freshness/epoch checks.
-  imu.zeroReference(now);
-  imuPresentation = null; speedPresentation = null;
+  const now = performance.now(), plan = prepareLocalReference(now);
+  if (!plan.ok) { setStatus(plan.problem, "waiting"); return false; }
+  const { pose, wheel, control, heading, map } = plan;
+  if (lastWheelSnapshot !== wheel || !heading.ready() || !map.ready() || !heading.commit()) {
+    setStatus("Las lecturas cambiaron; vuelve a pulsar Reset.", "waiting"); return false;
+  }
+  let result;
+  try { result = map.commit(); } catch (error) { result = { ok: false, message: error.message }; }
+  if (!result?.ok) { map.rollback?.(); heading.rollback(); setStatus(result?.message || "No se pudo fijar el cero de vista.", "waiting"); return false; }
+  imuPresentation = { headingError: 0, expiresAt: heading.expiresAt, source: heading.source,
+    boot_id: heading.record.boot_id, origin_seq: heading.record.origin_seq };
   wheelReference = { mode, boot_id: pose.boot_id, frame_seq: pose.frame_seq,
     pose_origin: createViewReference(pose),
     wheel_diameter_um: pose.wheel_diameter_um, track_um: pose.track_um,
-    imu_origin_seq: imu.view(now).origin_seq, imu_source: imu.source, signature: wheelSignature(lastControl),
-    counts: Object.fromEntries(channels.map(channel => [channel, lastWheelSnapshot.frame.readings[channel].counts])) };
+    imu_origin_seq: heading.record.origin_seq, imu_source: heading.source, signature: wheelSignature(control),
+    counts: Object.fromEntries(channels.map(channel => [channel, wheel.frame.readings[channel].counts])) };
+  map.render?.();
   renderWheelPositions(); renderCurrentSensors();
   setStatus("Referencias locales en cero · RPM y rutas conservan sus datos originales", "live");
   return true;
@@ -497,8 +524,11 @@ function consumeControl(frame) {
   const receivedAt = lastWheelSnapshot?.frame.time === lastControl.time ? lastWheelSnapshot.receivedAt : diagnosticTelemetryAt;
   const sameSample = lastWheelSnapshot?.frame.time === lastControl.time;
   const pose = waypointEditor.getCurrentRawPose?.();
+  const epoch = sameSample ? lastWheelSnapshot : waypointEditor.getDisplayedReferenceSample?.();
+  const metadata = sameSample ? epoch : epoch?.source === telemetrySource() ? epoch.pose : null;
   lastWheelSnapshot = { frame: pendingControlFrame, control: lastControl, receivedAt,
-    boot_id: pose?.boot_id ?? null, frame_seq: pose?.frame_seq ?? null };
+    source: telemetrySource(), boot_id: metadata?.boot_id ?? null, frame_seq: metadata?.frame_seq ?? null,
+    wheel_diameter_um: metadata?.wheel_diameter_um ?? null, track_um: metadata?.track_um ?? null };
   if (frame.valid !== 15 || !channels.every(channel => Number.isFinite(frame.readings[channel].rpm))) speedPresentation = null;
   else if ((mode === "serial" || mode === "esp32") && (!sameSample || speedPresentation)) {
     // Keep the accepted snapshot's original source-aged timestamp even when
@@ -527,6 +557,7 @@ function consume(line) {
   }
   if (line.startsWith("@P1,")) {
     waypointEditor.acceptPose(line);
+    associateWheelEpoch();
     checkReferenceEpoch(); updateZeroReferenceButton();
     renderOdometry();
     return;
@@ -635,6 +666,7 @@ function snapshotCallbacks(source) {
     onDiagnostic(record, boot, deliveryAgeMs = 0) { consumeDiagnostic(record, source, boot, deliveryAgeMs); },
     onNavigation(value, deliveryAgeMs) {
       waypointEditor.acceptNavigation(value, { source, deliveryAgeMs });
+      associateWheelEpoch();
       checkReferenceEpoch(); updateZeroReferenceButton();
       renderOdometry();
     },

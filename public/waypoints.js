@@ -72,7 +72,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   let view = { x: 0, y: 0, span: 10 }, size = { width: 600, height: 220 };
   let history = [], gesture = null, destroyed = false, revision = 0, importNumber = 0;
   const navigation = new NavigationRecorder();
-  // Display history never participates in currentPose, X capture or zeroing.
+  // Display history is separate from fresh measurements/X capture. Only the
+  // explicit bounded local-view reset API may zero a displayed raw baseline.
   let posePresentation = null;
   let alignPending = false, viewReference = null;
   const listeners = [], urls = new Set(), timers = new Set();
@@ -226,6 +227,13 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   }
   function displayedPoint(point) { return rawToView(point, viewReference); }
   function displayedPoints() { return route.points.map(displayedPoint); }
+  function getDisplayedReferenceSample(now = clock()) {
+    if (!posePresentation || posePresentation.record !== navigation.pose || navigation.pose?.valid !== 1 ||
+        !Number.isFinite(now) || !Number.isFinite(posePresentation.expiresAt) || navigation.expiresAt === null) return null;
+    const ageMs = POSE_MAX_AGE_MS + now - posePresentation.expiresAt;
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= PRESENTATION_MAX_AGE_MS) return null;
+    return { pose: { ...posePresentation.pose }, source: navigation.source, ageMs, expiresAt: posePresentation.expiresAt };
+  }
   function getPosePresentation() {
     if (!posePresentation) return null;
     const now = clock(), { pose, expiresAt } = posePresentation;
@@ -275,6 +283,9 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
         if (![displayed.x, displayed.y].every(Number.isFinite)) throw new Error("La ruta no permite fijar esta referencia.");
       }
     } catch (error) { return { ok: false, message: error.message || "No se pudo fijar el cero de vista." }; }
+    return commitViewReference(nextReference, restoredRoute);
+  }
+  function commitViewReference(nextReference, restoredRoute) {
     if (gesture?.kind === "point" && gesture.changed) { route = restoredRoute; history.pop(); }
     if (gesture && svg.hasPointerCapture?.(gesture.pointer)) svg.releasePointerCapture(gesture.pointer);
     gesture = null; importNumber++; revision++;
@@ -283,6 +294,52 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const notice = "Cero de vista fijado. Ruta y JSON conservan coordenadas originales; vuelve a habilitar Grabar X.";
     render(); message(notice); saveDraft();
     return { ok: true, message: notice };
+  }
+  function prepareDisplayedReferenceZero(now = clock()) {
+    const sample = getDisplayedReferenceSample(now);
+    if (destroyed || !sample) return { ok: false, message: "Espera una posición mostrada de menos de cinco segundos." };
+    let nextReference, restoredRoute;
+    try {
+      if (route.points.length && !sameOrigin(sample.pose)) throw new Error("Alinea el origen de la ruta o vacía el borrador antes de fijar el cero.");
+      nextReference = createViewReference(sample.pose);
+      restoredRoute = gesture?.kind === "point" && gesture.changed ? validateRoute(gesture.original, { allowDraft: true }) : route;
+      for (const point of restoredRoute.points) {
+        const displayed = rawToView(point, nextReference);
+        if (![displayed.x, displayed.y].every(Number.isFinite)) throw new Error("La ruta no permite fijar esta referencia.");
+      }
+    } catch (error) { return { ok: false, message: error.message || "No se pudo fijar el cero de vista." }; }
+    const record = navigation.pose, deadline = navigation.expiresAt, source = navigation.source;
+    const expectedRevision = revision, expectedRoute = route, expectedGesture = gesture;
+    const previousState = { history: [...history], importNumber, revision, route, viewReference, view,
+      recording: navigation.recording, armPose: navigation.armPose, alignPending };
+    let committed = false;
+    const ready = () => !committed && !destroyed && navigation.pose === record && navigation.expiresAt === deadline &&
+      navigation.source === source && posePresentation?.record === record && revision === expectedRevision && route === expectedRoute && gesture === expectedGesture;
+    return { ok: true, ...sample, ready,
+      commit() {
+        if (!ready()) return { ok: false, message: "Las lecturas cambiaron; vuelve a pulsar Reset." };
+        // The validated model commit performs no rendering, storage or event
+        // callbacks. The caller can commit IMU/wheel offsets atomically first.
+        committed = true;
+        if (gesture?.kind === "point" && gesture.changed) { route = restoredRoute; history.pop(); }
+        gesture = null; importNumber++; revision++;
+        viewReference = nextReference; view = { x: 0, y: 0, span: 10 };
+        navigation.pause(); alignPending = false;
+        return { ok: true };
+      },
+      rollback() {
+        if (!committed) return;
+        ({ importNumber, revision, route, viewReference, view, alignPending } = previousState);
+        history = [...previousState.history]; gesture = expectedGesture;
+        navigation.recording = previousState.recording; navigation.armPose = previousState.armPose;
+        committed = false;
+      },
+      render() {
+        if (!committed) return;
+        if (expectedGesture && svg.hasPointerCapture?.(expectedGesture.pointer)) svg.releasePointerCapture(expectedGesture.pointer);
+        render(); message("Cero de vista fijado. Ruta y JSON conservan coordenadas originales; vuelve a habilitar Grabar X."); saveDraft();
+      },
+    };
   }
   function renderNavigation() {
     const pose = navigation.currentPose(clock());
@@ -625,6 +682,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     getRoute: () => validateRoute(route, { allowDraft: true }),
     getCurrentRawPose: () => navigation.currentPose(clock()),
     getPosePresentation,
+    getDisplayedReferenceSample,
+    prepareDisplayedReferenceZero,
     clearPosePresentation,
     canZeroReference,
     zeroReference,

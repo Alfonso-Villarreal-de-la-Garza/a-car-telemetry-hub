@@ -327,3 +327,133 @@ test("map presentation holds five source-aged seconds with stable styling and ca
     assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
   } finally { h.destroy(); }
 });
+
+test("displayed P1 zero accepts 600 ms data, pauses X and preserves raw pose, route and expiry", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    const raw = pose(), canonical = JSON.stringify(h.editor.getRoute());
+    h.editor.acceptPose(raw); h.get("wp-save").click();
+    const saved = h.data.get(ROUTE_LIBRARY_KEY);
+    h.get("wp-record").click();
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "true");
+    h.now(600);
+    assert.equal(h.editor.getCurrentRawPose(), null);
+    assert.equal(h.editor.canZeroReference(), false); assert.equal(h.editor.zeroReference().ok, false);
+    const sample = h.editor.getDisplayedReferenceSample();
+    assert.equal(sample.ageMs, 600); assert.equal(sample.expiresAt, 500); assert.equal(sample.source, "usb");
+    assert.deepEqual(sample.pose, raw);
+    sample.pose.x_mm = 999; assert.deepEqual(h.editor.getDisplayedReferenceSample().pose, raw);
+    const plan = h.editor.prepareDisplayedReferenceZero();
+    assert.equal(plan.ok, true); assert.equal(plan.ready(), true);
+    const captionBeforeCommit = h.get("wp-pose").textContent, storageBeforeCommit = [...h.data];
+    assert.equal(plan.commit().ok, true); assert.equal(plan.ready(), false); assert.equal(plan.commit().ok, false);
+    assert.equal(h.get("wp-pose").textContent, captionBeforeCommit);
+    assert.deepEqual([...h.data], storageBeforeCommit);
+    plan.render();
+    assert.match(h.get("wp-pose").textContent, /vista relativa · X 0 · Y 0 m · giro 0°/);
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+    assert.equal(h.get("wp-record").disabled, true);
+    assert.equal(h.editor.getCurrentRawPose(), null); assert.equal(h.editor.canZeroReference(), false);
+    assert.equal(h.editor.getDisplayedReferenceSample().expiresAt, sample.expiresAt);
+    assert.deepEqual(h.editor.getDisplayedReferenceSample().pose, raw);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical); assert.equal(h.data.get(ROUTE_LIBRARY_KEY), saved);
+    h.now(900); h.editor.acceptPose(raw);
+    assert.equal(h.editor.getDisplayedReferenceSample().ageMs, 900);
+    assert.equal(h.editor.getDisplayedReferenceSample().expiresAt, sample.expiresAt);
+    h.now(5000); assert.equal(h.editor.prepareDisplayedReferenceZero().ok, false);
+    h.editor.acceptPose(raw); assert.equal(h.editor.getDisplayedReferenceSample(), null);
+    assert.equal(h.editor.prepareDisplayedReferenceZero().ok, false);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+  } finally { h.destroy(); }
+});
+
+test("repeated displayed map zeros use raw P1 rather than rebasing the route or its prior display", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    const canonical = JSON.stringify(h.editor.getRoute());
+    h.editor.acceptPose(pose()); h.now(600);
+    const first = h.editor.prepareDisplayedReferenceZero();
+    assert.equal(first.commit().ok, true); first.render();
+    h.now(700); assert.equal(h.editor.prepareDisplayedReferenceZero().commit().ok, true);
+    const next = pose({ seq: 11, time_ms: 1100, x_mm: 2000, y_mm: 3000, heading_mdeg: 180000 });
+    h.now(800); h.editor.acceptPose(next); h.now(1400);
+    assert.match(h.get("wp-pose").textContent, /vista relativa/);
+    const final = h.editor.prepareDisplayedReferenceZero();
+    assert.equal(final.commit().ok, true); final.render();
+    assert.match(h.get("wp-pose").textContent, /X 0 · Y 0 m · giro 0°/);
+    assert.deepEqual(h.editor.getDisplayedReferenceSample().pose, next);
+    assert.equal(h.editor.getDisplayedReferenceSample().expiresAt, 1300);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+  } finally { h.destroy(); }
+});
+
+test("rolling back a displayed map zero restores the view, route and active recording before publication", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    h.editor.acceptPose(pose()); h.get("wp-zoom-in").click(); h.get("wp-record").click(); h.now(100);
+    const canonical = JSON.stringify(h.editor.getRoute()), caption = h.get("wp-pose").textContent;
+    const transform = h.get("wp-car").getAttribute("transform"), storage = [...h.data];
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "true");
+    const plan = h.editor.prepareDisplayedReferenceZero();
+    assert.equal(plan.commit().ok, true);
+    plan.rollback(); plan.rollback(); plan.render(); h.editor.resize();
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "true");
+    assert.equal(h.get("wp-record").disabled, false);
+    assert.equal(h.get("wp-pose").textContent, caption);
+    assert.equal(h.get("wp-car").getAttribute("transform"), transform);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical); assert.deepEqual([...h.data], storage);
+    assert.deepEqual(h.editor.getCurrentRawPose(), pose());
+    assert.equal(h.editor.getDisplayedReferenceSample().expiresAt, 500);
+  } finally { h.destroy(); }
+});
+
+test("displayed map zero rejects absent, invalid, future, five-second-old and unaligned-route data without mutation", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    const canonical = JSON.stringify(h.editor.getRoute());
+    assert.equal(h.editor.prepareDisplayedReferenceZero().ok, false);
+    h.now(1000); h.editor.acceptPose(pose());
+    for (const now of [NaN, Infinity, -Infinity, 999, 6000, 7000]) {
+      assert.equal(h.editor.getDisplayedReferenceSample(now), null);
+      assert.equal(h.editor.prepareDisplayedReferenceZero(now).ok, false);
+    }
+    assert.equal(h.editor.prepareDisplayedReferenceZero(5999).ok, true);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+    h.editor.acceptPose("bad P1"); assert.equal(h.editor.prepareDisplayedReferenceZero().ok, false);
+    h.editor.acceptPose(pose({ seq: 11, time_ms: 1100, valid: 0 }));
+    assert.equal(h.editor.prepareDisplayedReferenceZero().ok, false);
+    h.editor.acceptPose(pose({ seq: 12, time_ms: 1200 })); h.editor.onSourceDisconnect();
+    assert.equal(h.editor.prepareDisplayedReferenceZero().ok, false);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+  } finally { h.destroy(); }
+  const route = boundRoute(); route.frame.pose_origin.boot_id = 99;
+  const unaligned = editorHarness(route);
+  try {
+    unaligned.editor.acceptPose(pose()); unaligned.now(600);
+    const before = JSON.stringify(unaligned.editor.getRoute()), caption = unaligned.get("wp-pose").textContent;
+    const plan = unaligned.editor.prepareDisplayedReferenceZero();
+    assert.equal(plan.ok, false); assert.match(plan.message, /Alinea/);
+    assert.equal(JSON.stringify(unaligned.editor.getRoute()), before);
+    assert.equal(unaligned.get("wp-pose").textContent, caption);
+    assert.deepEqual(unaligned.editor.getDisplayedReferenceSample().pose, pose());
+  } finally { unaligned.destroy(); }
+});
+
+test("a prepared displayed map zero cannot commit after sample, source, route or disconnect changes", () => {
+  for (const mutate of [
+    h => h.editor.acceptPose(pose({ seq: 11, time_ms: 1100 })),
+    h => h.editor.acceptPose(pose(), 0, { source: "espnow" }),
+    h => { h.get("wp-name").value = "Ruta modificada"; h.get("wp-name").emit("change"); },
+    h => h.editor.onSourceDisconnect(),
+  ]) {
+    const h = editorHarness(boundRoute());
+    try {
+      h.editor.acceptPose(pose()); h.now(600);
+      const plan = h.editor.prepareDisplayedReferenceZero(); assert.equal(plan.ok, true);
+      mutate(h);
+      const route = JSON.stringify(h.editor.getRoute()), caption = h.get("wp-pose").textContent;
+      assert.equal(plan.ready(), false); assert.equal(plan.commit().ok, false);
+      assert.equal(JSON.stringify(h.editor.getRoute()), route); assert.equal(h.get("wp-pose").textContent, caption);
+    } finally { h.destroy(); }
+  }
+});
