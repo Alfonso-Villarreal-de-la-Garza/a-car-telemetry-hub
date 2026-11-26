@@ -4,17 +4,20 @@ import { directWifiUrl, startWirelessTelemetry, wirelessManualCaption } from "./
 import { DiagnosticHistory, diagnosticCaption, diagnosticWheelNames, parseDiagnostic, parseDiagnosticFrame } from "./diagnostics.js";
 import { mountWaypointEditor } from "./waypoints.js";
 import { ImuTracker } from "./imu.js";
+import { ESP_NOW_SERIAL_LINE_BYTES, startEspNowTelemetry } from "./espnow.js";
 
 mountPidView(document.getElementById("pid-view"));
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
 function showView() {
-  const pidSelected = location.hash === "#pid";
-  document.getElementById("pid-view").hidden = !pidSelected;
-  document.getElementById("telemetry-view").hidden = pidSelected;
-  document.getElementById("pid-tab").setAttribute("aria-selected", String(pidSelected));
-  document.getElementById("telemetry-tab").setAttribute("aria-selected", String(!pidSelected));
+  const selected = location.hash === "#pid" ? "pid" : location.hash === "#sensors" ? "sensors" : "telemetry";
+  for (const view of ["telemetry", "sensors", "pid"]) {
+    document.getElementById(`${view}-view`).hidden = view !== selected;
+    document.getElementById(`${view}-tab`).setAttribute("aria-selected", String(view === selected));
+  }
+  document.getElementById("more-menu").open = false;
 }
 document.getElementById("pid-tab").addEventListener("click", () => { location.hash = "pid"; });
+document.getElementById("sensors-tab").addEventListener("click", () => { location.hash = "sensors"; });
 document.getElementById("telemetry-tab").addEventListener("click", () => { location.hash = "telemetry"; });
 window.addEventListener("hashchange", showView);
 showView();
@@ -52,6 +55,8 @@ let mode = "idle";
 let previous = null;
 let reader = null;
 let wireless = null;
+let usbBridge = null;
+let serialBridgeActive = false, serialDataAgeMs = 0;
 let demoTimer = null;
 let stopped = false;
 let staleTimer = null;
@@ -80,12 +85,12 @@ const diagnosticSelect = byId("diagnostic-history");
 function diagnosticIsFresh(now = performance.now()) {
   return (mode === "serial" || mode === "esp32") && diagnosticHistory.current !== null &&
     diagnosticReceivedAt !== null &&
-    now - diagnosticReceivedAt + (diagnosticHistory.current.age_ms ?? 0) < 2000;
+    now - diagnosticReceivedAt + (diagnosticHistory.current.age_ms ?? 0) < (serialBridgeActive ? 1000 : 2000);
 }
 
 function diagnosticControlIsFresh(now = performance.now()) {
   return (mode === "serial" || mode === "esp32") && lastControl !== null &&
-    diagnosticTelemetryAt !== null && now - diagnosticTelemetryAt < 2000;
+    diagnosticTelemetryAt !== null && now - diagnosticTelemetryAt < (serialBridgeActive ? 1000 : 2000);
 }
 
 function readNetwork(value) {
@@ -119,7 +124,7 @@ function renderDiagnosticEvent() {
   const options = entries.map(entry => {
     const option = document.createElement("option");
     option.value = entry.key;
-    option.textContent = `${entry.transport === "usb" ? "USB" : "Wi-Fi"} · arranque ${entry.boot_id} · incidente ${entry.event_seq}`;
+    option.textContent = `${entry.transport === "usb" ? "USB" : entry.transport === "espnow" ? "ESP-NOW · USB" : "Wi-Fi"} · arranque ${entry.boot_id} · incidente ${entry.event_seq}`;
     return option;
   });
   diagnosticSelect.replaceChildren(...options);
@@ -149,7 +154,7 @@ function renderDiagnostics() {
   const controlFresh = diagnosticControlIsFresh();
   const currentFault = controlFresh && lastControl.faults !== 0;
   byId("diagnostic-open").dataset.state = currentFault ? "error" : diagnosticHistory.entries.length ? "history" : "idle";
-  const transport = mode === "serial" ? "USB ST-LINK" : mode === "esp32"
+  const transport = mode === "serial" ? serialBridgeActive ? "ESP-NOW · USB" : "USB ST-LINK" : mode === "esp32"
     ? diagnosticTransport === "websocket" ? "Wi-Fi · WebSocket" : "Wi-Fi · HTTP" : mode === "demo" ? "Demostración" : "Sin conexión";
   byId("diagnostic-transport").textContent = transport;
   byId("diagnostic-freshness").textContent = fresh ? "Diagnóstico reciente" : current ? "Diagnóstico guardado · sin actualización reciente" : "Aún no recibido";
@@ -157,28 +162,28 @@ function renderDiagnostics() {
     ? `${["Desarmado", "Preparando controladores", "Motores activos", "Falla de motores"][lastControl.state]} · ${diagnosticHex(lastControl.faults)}`
     : "Sin telemetría reciente del control";
   byId("diagnostic-current-boot").textContent = current
-    ? `STM32 ${current.boot_id || "sin identificación"}${mode === "esp32" && diagnosticBoot?.esp_session ? ` · ESP32 ${diagnosticBoot.esp_session}` : ""}` : "—";
+    ? `STM32 ${current.boot_id || "sin identificación"}${(mode === "esp32" || serialBridgeActive) && diagnosticBoot?.esp_session ? ` · ESP32 ${diagnosticBoot.esp_session}` : ""}` : "—";
   byId("diagnostic-reset-flags").textContent = current ? diagnosticHex(current.reset_flags) : "—";
   byId("diagnostic-live-drivers").textContent = fresh ? diagnosticWheels(current.live_drivers) : "— · sin dato reciente";
   byId("diagnostic-current-valid").textContent = fresh ? current.current_valid === 15 ? "Cuatro lecturas válidas" : `Sin lectura: ${diagnosticWheels(15 ^ current.current_valid)}` : "— · sin dato reciente";
   byId("diagnostic-recovery").textContent = fresh
     ? current.recovery_ready ? "Condiciones cumplidas; requiere confirmación desde el mando y después otra habilitación" : "Condiciones no confirmadas"
     : "No se puede determinar sin datos recientes";
-  byId("diagnostic-network").textContent = mode === "esp32" && diagnosticNetwork
+  byId("diagnostic-network").textContent = (mode === "esp32" || serialBridgeActive) && diagnosticNetwork
     ? `${diagnosticNetwork.mode ?? "Wi-Fi"} · ${diagnosticNetwork.ip ?? "IP desconocida"} · ${diagnosticNetwork.stations ?? "—"} clientes · último motivo de desconexión: ${diagnosticNetwork.disconnect_reason ?? "—"}` : "—";
-  byId("diagnostic-network-runtime").textContent = mode === "esp32" && diagnosticNetwork
+  byId("diagnostic-network-runtime").textContent = (mode === "esp32" || serialBridgeActive) && diagnosticNetwork
     ? `Memoria libre: ${diagnosticNetwork.heap ?? "—"} bytes · margen de pila HTTP/publicador: ${diagnosticNetwork.http_stack_hwm_bytes ?? "—"}/${diagnosticNetwork.publisher_stack_hwm_bytes ?? "—"} bytes · SDK ${diagnosticNetwork.sdk_version ?? "—"} · coexistencia por software: ${diagnosticNetwork.software_coexistence === undefined ? "desconocida" : diagnosticNetwork.software_coexistence ? "activa" : "inactiva"}` : "—";
   byId("diagnostic-export").disabled = !current && diagnosticHistory.entries.length === 0;
 }
 
-function consumeDiagnostic(record, source, boot = null) {
+function consumeDiagnostic(record, source, boot = null, deliveryAgeMs = 0) {
   const parsed = parseDiagnostic(record);
   if (!parsed) return;
   if (wheelReference && parsed.boot_id && parsed.boot_id !== wheelReference.boot_id) resetLocalReferences();
   diagnosticHistory.accept(parsed, source);
-  diagnosticReceivedAt = performance.now();
+  diagnosticReceivedAt = performance.now() - deliveryAgeMs;
   diagnosticObservedAt = new Date().toISOString();
-  if (source === "wifi") diagnosticBoot = readBoot(boot);
+  if (source === "wifi" || source === "espnow") diagnosticBoot = readBoot(boot);
   renderDiagnosticEvent();
   renderDiagnostics();
 }
@@ -192,7 +197,8 @@ function exportDiagnosticEvidence() {
       control_fresh: diagnosticControlIsFresh(now), received_at: diagnosticObservedAt,
       diagnostic_age_ms: diagnosticReceivedAt === null ? null : Math.round(now - diagnosticReceivedAt + (diagnosticHistory.current?.age_ms ?? 0)),
       diagnostic: diagnosticHistory.current, control: diagnosticControlIsFresh(now) ? lastControl : null,
-      network: mode === "esp32" ? diagnosticNetwork : null, boot: mode === "esp32" ? diagnosticBoot : null },
+      network: mode === "esp32" || serialBridgeActive ? diagnosticNetwork : null,
+      boot: mode === "esp32" || serialBridgeActive ? diagnosticBoot : null },
     saved_events: diagnosticHistory.export(),
   };
   const url = URL.createObjectURL(new Blob([JSON.stringify(evidence, null, 2) + "\n"], { type: "application/json" }));
@@ -254,9 +260,9 @@ function clearAllSensors() {
   clearSensors();
 }
 
-function consumeImu(value, deliveryAgeMs = 0, envelope = false) {
+function consumeImu(value, deliveryAgeMs = 0, envelope = false, source = "wifi") {
   const now = performance.now();
-  const result = envelope ? imu.acceptEnvelope(value, now, { deliveryAgeMs }) : imu.accept(value, now);
+  const result = envelope ? imu.acceptEnvelope(value, now, { deliveryAgeMs, source }) : imu.accept(value, now);
   if (result.kind === "invalid" || result.kind === "replay") return;
   checkReferenceEpoch();
   if (imu.authoritative) { clearTimeout(legacyImuTimer); legacyHeading = null; }
@@ -276,6 +282,7 @@ function setMode(next) {
     waypointEditor.onSourceDisconnect();
     resetLocalReferences(); lastWheelSnapshot = null;
     clearAllSensors();
+    serialBridgeActive = false; serialDataAgeMs = 0;
   }
   mode = next;
   diagnosticTransport = mode === "serial" ? "usb" : mode === "esp32" ? "polling" : mode === "demo" ? "demo" : "none";
@@ -395,7 +402,7 @@ function consumeControl(frame) {
   controlExpected = true;
   if (!pendingControlFrame) return;
   lastControl = { ...frame, time: pendingControlFrame.time };
-  diagnosticTelemetryAt = performance.now();
+  diagnosticTelemetryAt = performance.now() - serialDataAgeMs;
   if (wheelReference && wheelSignature(lastControl) !== wheelReference.signature) resetLocalReferences();
   if (lastWheelSnapshot && lastControl.time !== lastWheelSnapshot.frame.time &&
       !sequenceNewer(lastControl.time, lastWheelSnapshot.frame.time)) resetLocalReferences();
@@ -456,9 +463,9 @@ function consume(line) {
         duty: measured.dutyMilli / 1000,
       });
     }
-    updatePidView(pid, performance.now());
+    updatePidView(pid, performance.now() - serialDataAgeMs);
     clearTimeout(pidTimer);
-    pidTimer = setTimeout(clearPidView, 2000);
+    pidTimer = setTimeout(clearPidView, Math.max(0, (serialBridgeActive ? 1000 : 2000) - serialDataAgeMs));
     return;
   }
   const sensors = parseSensorFrame(line);
@@ -501,7 +508,61 @@ function consume(line) {
   staleTimer = setTimeout(() => {
     clearReadings();
     setStatus("Sin datos recientes", "waiting");
-  }, 2000);
+  }, Math.max(0, (serialBridgeActive ? 1000 : 2000) - serialDataAgeMs));
+}
+
+function snapshotCallbacks(source) {
+  const bridge = source === "espnow";
+  return {
+    onSnapshot(snapshot, reset, timing = {}) {
+      if (reset) {
+        resetLocalReferences(); lastWheelSnapshot = null;
+        clearReadings(); clearSensors();
+      }
+      serialDataAgeMs = bridge ? timing.ageMs : 0;
+      try { snapshot.lines.forEach(consume); } finally { serialDataAgeMs = 0; }
+      const manual = bridge ? { ...snapshot.manual,
+        ack_age: snapshot.manual.ack_age + timing.transportAgeMs } : snapshot.manual;
+      const caption = wirelessManualCaption(manual);
+      setStatus(bridge ? caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB") : caption.text, caption.state);
+      renderDiagnostics();
+    },
+    onWaiting(message) {
+      clearReadings(); clearSensors(); setStatus(message, "waiting");
+    },
+    onDiagnostic(record, boot, deliveryAgeMs = 0) { consumeDiagnostic(record, source, boot, deliveryAgeMs); },
+    onNavigation(value, deliveryAgeMs) {
+      waypointEditor.acceptNavigation(value, { source, deliveryAgeMs });
+      checkReferenceEpoch(); updateZeroReferenceButton();
+    },
+    onImu(value, deliveryAgeMs) { consumeImu(value, deliveryAgeMs, true, source); },
+    onManual(manual, deliveryAgeMs) {
+      const caption = wirelessManualCaption({ ...manual, ack_age: manual.ack_age + deliveryAgeMs });
+      setStatus(caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB"), caption.state);
+    },
+    onNetwork(value) { diagnosticNetwork = readNetwork(value); renderDiagnostics(); },
+    onTransport(value) {
+      if (bridge && !serialBridgeActive) {
+        serialBridgeActive = true; controlExpected = true;
+        resetLocalReferences(); lastWheelSnapshot = null;
+        clearReadings(); clearAllSensors();
+      }
+      diagnosticTransport = value; renderDiagnostics();
+    },
+    onReset() {
+      resetLocalReferences(); lastWheelSnapshot = null; clearReadings(); clearSensors();
+      consumeImu(null, 0, true, source);
+    },
+  };
+}
+
+function createSerialReceiver() {
+  usbBridge?.stop();
+  usbBridge = startEspNowTelemetry(snapshotCallbacks("espnow"));
+  return lineReader(line => {
+    if (line.trimStart().startsWith("{")) { usbBridge.acceptLine(line); return; }
+    if (!usbBridge.active && line.length <= 512) consume(line);
+  }, { maxLineBytes: ESP_NOW_SERIAL_LINE_BYTES });
 }
 
 async function connectSerial() {
@@ -510,7 +571,7 @@ async function connectSerial() {
     return;
   }
   setMode("opening");
-  setStatus("Selecciona el puerto ST-LINK", "waiting");
+  setStatus("Selecciona el receptor USB o el puerto ST-LINK", "waiting");
   let port;
   let opened = false;
   let endMessage = "Puerto desconectado";
@@ -522,10 +583,10 @@ async function connectSerial() {
     await port.open({ baudRate: 230400 });
     opened = true;
     const decoder = new TextDecoder();
-    const accept = lineReader(consume);
     reader = port.readable.getReader();
     setMode("serial");
-    setStatus("Puerto abierto · esperando datos de la NUCLEO", "waiting");
+    const accept = createSerialReceiver();
+    setStatus("Puerto USB abierto · esperando telemetría", "waiting");
     while (!stopped) {
       const { value, done } = await reader.read();
       if (done || stopped) break;
@@ -539,6 +600,7 @@ async function connectSerial() {
       endState = error.name === "NotFoundError" ? "idle" : "error";
     }
   } finally {
+    usbBridge?.stop(); usbBridge = null;
     if (reader) reader.releaseLock();
     reader = null;
     if (opened) {
@@ -558,29 +620,7 @@ function connectEsp32() {
   diagnosticTransport = "polling";
   diagnosticNetwork = null;
   diagnosticBoot = null;
-  wireless = startWirelessTelemetry({
-    onSnapshot(snapshot, reset) {
-      if (reset) {
-        resetLocalReferences(); lastWheelSnapshot = null;
-        clearReadings();
-        clearSensors();
-      }
-      snapshot.lines.forEach(consume);
-      const caption = wirelessManualCaption(snapshot.manual);
-      setStatus(caption.text, caption.state);
-      renderDiagnostics();
-    },
-    onWaiting(message) {
-      clearReadings();
-      clearSensors();
-      setStatus(message, "waiting");
-    },
-    onDiagnostic(record, boot) { consumeDiagnostic(record, "wifi", boot); },
-    onNavigation(value, deliveryAgeMs) { waypointEditor.acceptNavigation(value, { source: "wifi", deliveryAgeMs }); checkReferenceEpoch(); updateZeroReferenceButton(); },
-    onImu(value, deliveryAgeMs) { consumeImu(value, deliveryAgeMs, true); },
-    onNetwork(value) { diagnosticNetwork = readNetwork(value); renderDiagnostics(); },
-    onTransport(value) { diagnosticTransport = value; renderDiagnostics(); },
-  });
+  wireless = startWirelessTelemetry(snapshotCallbacks("wifi"));
 }
 
 function startDemo() {

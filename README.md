@@ -3,8 +3,8 @@
 Interfaz de odometría, sensores y supervisión PID en
 https://hub.kimi3d.com.
 
-El apartado Telemetría conserva el panel blanco de cuatro ruedas,
-ultrasónico, rumbo y dos vistas LiDAR. El apartado PID agrega ganancias
+El apartado Telemetría conserva el panel blanco de cuatro ruedas.
+Sensores reúne ultrasónico, rumbo y dos vistas LiDAR. El apartado PID agrega ganancias
 Kp, Ki y Kd por rueda, referencia, referencia con rampa, RPM medidas,
 error y duty. Error = referencia − medición.
 
@@ -12,7 +12,29 @@ El navegador recibe las tramas USB mediante Web Serial en Chrome o Edge.
 Los datos de USB permanecen en el navegador. El sitio de Cloudflare
 distribuye los archivos de la interfaz y conserva esta adquisición local.
 
-También puede usarse la misma interfaz sin USB: conectar la computadora o
+## Panel local sin internet
+
+Con Node instalado, ejecutar `npm run offline` desde este directorio y abrir
+`http://127.0.0.1:8766` en Chrome o Edge. El servidor usa solo la biblioteca
+estándar de Node, escucha únicamente en loopback y sirve los archivos locales;
+no requiere instalar paquetes ni ejecutar Wrangler.
+
+«Conectar USB» permite seleccionar el receptor ESP-NOW o el ST-LINK a
+230400 baudios. El receptor transmite un JSON por línea con
+`bridge: "espnow"`, `receiver_session`, `publication_sequence`, `transport_age_ms` y `snapshot` de
+schema 1. La cabecera identifica esa fuente como «ESP-NOW · USB». Las líneas
+JSON se limitan a 4352 bytes y la fragmentación del puerto tiene un búfer
+acotado de 4608; el formato anterior de ST-LINK conserva su límite de 512.
+No se envían órdenes al receptor ni al vehículo desde la adquisición.
+
+La estimación de antigüedad de transporte del receptor se suma a la de cada dato.
+No mide esperas adicionales dentro del USB o del navegador. Las
+ruedas y el estado manual vencen a un segundo, IMU y posición conservan sus
+500 ms propios, y las secuencias repetidas o atrasadas no renuevan lecturas.
+Cambiar el arranque de emisor o receptor invalida las referencias locales;
+una línea malformada no prolonga el estado conectado.
+
+Con el perfil alternativo de firmware Wi-Fi también puede usarse la interfaz sin USB: conectar la computadora o
 teléfono a la red Wi-Fi del carrito y abrir http://192.168.4.1. El botón
 «Wi-Fi del carrito» del hub abre ese panel local; requiere estar conectado
 a la red del vehículo. No requiere internet. El ESP32 sirve la interfaz

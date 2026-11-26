@@ -110,13 +110,13 @@ export class ImuTracker {
     this.source = source; this.authoritative = true;
     return { kind: changedFrame ? "origin" : "sample", ...this.view(now) };
   }
-  acceptEnvelope(value, now, { deliveryAgeMs = 0 } = {}) {
+  acceptEnvelope(value, now, { deliveryAgeMs = 0, source = "wifi" } = {}) {
     if (value === null) {
       this.expiresAt = null; this.observation = null; this.authoritative = true;
       return { kind: "unavailable", ...this.view(now) };
     }
     if (!value || typeof value !== "object" || Array.isArray(value) || !uint32(value.age_ms) ||
         !Number.isFinite(deliveryAgeMs) || deliveryAgeMs < 0) return { kind: "invalid" };
-    return this.accept(value.wire, now, value.age_ms + deliveryAgeMs, "wifi");
+    return this.accept(value.wire, now, value.age_ms + deliveryAgeMs, source);
   }
 }

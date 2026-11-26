@@ -106,24 +106,29 @@ export function rpmBetween(previous, current, channel) {
   return (after.counts - before.counts) * 60000 / (countsPerTurn * elapsed);
 }
 
-export function lineReader(onLine) {
+export function lineReader(onLine, { maxLineBytes = 512 } = {}) {
+  if (typeof onLine !== "function" || !Number.isInteger(maxLineBytes) || maxLineBytes < 1 || maxLineBytes > 65536)
+    throw new TypeError("Invalid serial line reader bounds");
+  const encoder = new TextEncoder();
   let pending = "";
   let discard = false;
   return (text) => {
-    const lines = text.split("\n");
-    for (const line of lines.slice(0, -1)) {
-      if (!discard && pending.length + line.length <= 512) {
-        const complete = pending + line;
-        onLine(complete.endsWith("\r") ? complete.slice(0, -1) : complete);
+    let offset = 0;
+    while (offset < text.length) {
+      const end = text.indexOf("\n", offset);
+      const fragment = text.slice(offset, end < 0 ? text.length : end);
+      if (!discard) {
+        if (pending.length + fragment.length > maxLineBytes) discard = true;
+        else {
+          const candidate = pending + fragment;
+          if (encoder.encode(candidate).length > maxLineBytes) discard = true;
+          else pending = candidate;
+        }
       }
-      pending = "";
-      discard = false;
-    }
-    if (discard) return;
-    pending += lines.at(-1);
-    if (pending.length > 512) {
-      pending = "";
-      discard = true;
+      if (discard) pending = "";
+      if (end < 0) break;
+      if (!discard) onLine(pending.endsWith("\r") ? pending.slice(0, -1) : pending);
+      pending = ""; discard = false; offset = end + 1;
     }
   };
 }

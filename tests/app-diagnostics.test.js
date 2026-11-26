@@ -6,6 +6,7 @@ import * as diagnostics from "../public/diagnostics.js";
 import { directWifiUrl, wirelessManualCaption, startWirelessTelemetry } from "../public/wireless.js";
 import { NavigationRecorder } from "../public/navigation.js";
 import * as imuProtocol from "../public/imu.js";
+import * as espNowProtocol from "../public/espnow.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -52,7 +53,7 @@ function harness({ navigation = null, waypoint = null } = {}) {
   const timers = new Map();
   const setTimer = (callback, delay = 0) => { const id = nextTimer++; timers.set(id, { callback, due: clock.now + delay }); return id; };
   const dependencies = {
-    ...telemetry, ...diagnostics, ...imuProtocol, directWifiUrl, wirelessManualCaption,
+    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, directWifiUrl, wirelessManualCaption,
     mountPidView() {}, updatePidView(frame) { captures.pid = frame; },
     clearPidView() { captures.pid = null; captures.pidClears++; },
     mountWaypointEditor() {
@@ -76,6 +77,8 @@ function harness({ navigation = null, waypoint = null } = {}) {
       };
     },
     startWirelessTelemetry(options) { captures.wireless = options; return { stop() { captures.stops++; } }; },
+    startEspNowTelemetry(options) { return espNowProtocol.startEspNowTelemetry({ ...options,
+      clock: () => clock.now, setTimeoutImpl: setTimer, clearTimeoutImpl: id => timers.delete(id) }); },
     document, window: { addEventListener() {}, open() { throw new Error("unexpected external navigation"); } },
     location: { hash: "", hostname: "192.168.4.1", protocol: "http:", search: "" }, navigator: {},
     performance: { now: () => clock.now },
@@ -85,7 +88,7 @@ function harness({ navigation = null, waypoint = null } = {}) {
     Blob,
   };
   const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
-    "\nreturn { consume, setMode, clearReadings, connectEsp32, renderDiagnostics, zeroReferences, updateZeroReferenceButton, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}) };";
+    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, zeroReferences, updateZeroReferenceButton, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}) };";
   const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
   const advanceTo = now => {
     for (;;) {
@@ -95,8 +98,59 @@ function harness({ navigation = null, waypoint = null } = {}) {
     }
     clock.now = now;
   };
-  return { api, clock, captures, advanceTo, get: id => document.getElementById(id) };
+  return { api, clock, captures, advanceTo, location: dependencies.location, get: id => document.getElementById(id) };
 }
+
+test("three top tabs select one pane and preserve the local Reset action", () => {
+  const h = harness();
+  for (const selected of ["telemetry", "sensors", "pid"]) {
+    h.location.hash = `#${selected}`; h.get("more-menu").open = true; h.api.showView();
+    for (const view of ["telemetry", "sensors", "pid"]) {
+      assert.equal(h.get(`${view}-view`).hidden, view !== selected);
+      assert.equal(h.get(`${view}-tab`).attributes["aria-selected"], String(view === selected));
+    }
+    assert.equal(h.get("more-menu").open, false);
+  }
+  assert.match(html, /id="zero-reference"[^>]*title="Cero de vista/);
+  assert.match(html, /id="zero-reference"[^>]*>Reset<\/button>/);
+});
+
+test("actual GUI decodes fragmented ESP-NOW USB and expires wheel, diagnostic and IMU data independently", () => {
+  const navigation = new NavigationRecorder(), h = harness({ navigation });
+  h.api.setMode("serial"); const receive = h.api.createSerialReceiver();
+  receive(wires[0] + "\n");
+  assert.equal(h.get("diagnostic-transport").textContent, "USB ST-LINK");
+  const first = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8").split(/\r?\n/)[0];
+  const value = { bridge: "espnow", receiver_session: 99, publication_sequence: 7, transport_age_ms: 50,
+    snapshot: { schema: 1, session: 42, sequence: 7, age_ms: 100, lines: lines(1234),
+      manual: { connected: false, ble_guard: true, permission: 0, stm_state: 0, faults: 0, valid: 15, reason: 1, ack_age: 12 },
+      diagnostic: { ...event, age_ms: 100 }, boot: { esp_session: 42, stm_boot_id: 91 },
+      imu: { wire: first("imu_wire.txt"), age_ms: 100 },
+      navigation: { pose: first("navigation_wire.txt"), pose_age_ms: 100, events: [], dropped: 0 },
+    } };
+  const json = JSON.stringify(value);
+  for (let offset = 0; offset < json.length; offset += 23) receive(json.slice(offset, offset + 23));
+  receive("\r\n");
+  assert.equal(h.get("diagnostic-transport").textContent, "ESP-NOW · USB");
+  assert.match(h.get("status").textContent, /^ESP-NOW · USB/);
+  assert.equal(h.api.getRawState().diagnosticTelemetryAt, -150);
+  assert.equal(h.get("lf-counts").textContent, "-1,132");
+  assert.equal(h.get("imu-heading-error").textContent, "+90°");
+  assert.equal(navigation.expiresAt, 350); assert.equal(navigation.source, "espnow");
+  h.advanceTo(200);
+  receive(json + "\n{bad}\n" + lines(1400).join("\n") + "\n");
+  assert.equal(h.api.getRawState().diagnosticTelemetryAt, -150);
+  h.advanceTo(334); assert.equal(h.get("sensor-car").hidden, false);
+  h.advanceTo(335); assert.equal(h.get("sensor-car").hidden, true);
+  h.advanceTo(850); assert.equal(h.get("lf-counts").textContent, "—");
+  h.api.renderDiagnostics();
+  assert.match(h.get("diagnostic-freshness").textContent, /sin actualización reciente/);
+  assert.match(h.get("diagnostic-current-state").textContent, /Sin telemetría reciente/);
+  h.advanceTo(900); assert.match(h.get("status").textContent, /ESP-NOW.*sin datos recientes/);
+  value.receiver_session = 100; receive(JSON.stringify(value) + "\n");
+  assert.equal(h.get("lf-counts").textContent, "—");
+  assert.equal(h.get("sensor-car").hidden, true);
+});
 
 test("actual GUI wires Wi-Fi callbacks, separates live fields, retains evidence through stale data and reboot", async () => {
   const h = harness();
