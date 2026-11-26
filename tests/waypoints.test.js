@@ -178,7 +178,7 @@ test("source, geometry, frame and disconnect discard view zero without rebinding
   try {
     h.editor.acceptPose(pose()); h.editor.zeroReference();
     h.editor.acceptPose("bad P1");
-    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0 m · giro 0°/);
+    assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
     assert.equal(h.editor.canZeroReference(), true);
     h.editor.acceptPose(pose({ seq: 11, time_ms: 1100 }), 0, { source: "wifi" });
     assert.match(h.get("wp-pose").textContent, /Odometría · X 1 · Y 2/);
@@ -224,12 +224,12 @@ test("zero cancels a partial drag and pending import without corrupting undo his
   } finally { h.destroy(); }
 });
 
-test("transient absent, malformed and expired poses hide data without clearing a valid view reference", () => {
+test("absent and malformed P1 clear presentation without changing the canonical view reference", () => {
   const h = editorHarness(boundRoute());
   try {
     h.editor.acceptPose(pose()); h.editor.zeroReference();
     h.editor.acceptPose("invalid");
-    assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
+    assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
     h.editor.acceptNavigation({ pose: null, events: [] });
     assert.match(h.get("wp-pose").textContent, /Sin posición vigente/);
     h.editor.acceptPose(pose({ seq: 11, time_ms: 1100 }));
@@ -242,5 +242,64 @@ test("transient absent, malformed and expired poses hide data without clearing a
     h.editor.acceptPose(pose({ seq: 13, time_ms: 1300 }));
     assert.match(h.get("wp-pose").textContent, /Vista relativa · X 0 · Y 0/);
     assert.deepEqual(h.editor.getRoute(), boundRoute());
+  } finally { h.destroy(); }
+});
+
+test("expired map pose stays visible with source age while duplicates cannot renew X or zero gates", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    const canonical = JSON.stringify(h.editor.getRoute());
+    h.editor.acceptPose(pose(), 400);
+    h.get("wp-record").click();
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "true");
+    h.now(100); h.editor.acceptPose(pose(), 0);
+    assert.equal(h.editor.getCurrentRawPose(), null);
+    assert.deepEqual(h.editor.getPosePresentation(), { pose: pose(), ageMs: 500, fresh: false });
+    assert.equal(h.get("wp-car").getAttribute("opacity"), ".7");
+    assert.match(h.get("wp-pose").textContent, /Última posición · vencida.*edad 0.5 s.*X no graba/);
+    assert.equal(h.get("wp-record").disabled, true);
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+    assert.equal(h.editor.canZeroReference(), false); assert.equal(h.editor.zeroReference().ok, false);
+    h.now(500); h.editor.acceptPose(pose(), 0);
+    assert.equal(h.editor.getPosePresentation().ageMs, 900);
+    h.editor.acceptCapture({ session: 7, seq: 1, pressed_ms: 1300, accepted: 1, reason: 0,
+      boot_id: 31, frame_seq: 2, pose_seq: 11, pose_ms: 1100, x_mm: 3000, y_mm: 4000, heading_mdeg: 0, pose_age_ms: 10 });
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+    const copy = h.editor.getPosePresentation(); copy.pose.x_mm = 999;
+    assert.equal(h.editor.getPosePresentation().pose.x_mm, 1000);
+  } finally { h.destroy(); }
+});
+
+test("held map presentation clears on reset, disconnect, malformed, null and invalid P1", () => {
+  const h = editorHarness(); let seq = 10;
+  try {
+    const feed = () => h.editor.acceptPose(pose({ seq: seq++, time_ms: seq * 100 }));
+    feed(); h.now(600); h.editor.resetReference(); assert.equal(h.editor.getPosePresentation(), null);
+    feed(); h.editor.clearPosePresentation(); assert.equal(h.editor.getPosePresentation(), null);
+    h.editor.acceptPose(pose({ seq: seq - 1, time_ms: seq * 100 }));
+    assert.equal(h.editor.getPosePresentation(), null); // Same sample cannot revive a session-cleared display.
+    feed(); h.editor.acceptPose("bad CRC"); assert.equal(h.editor.getPosePresentation(), null);
+    feed(); h.editor.acceptNavigation({ pose: null, events: [] }); assert.equal(h.editor.getPosePresentation(), null);
+    feed(); h.editor.acceptPose(pose({ seq: seq++, time_ms: seq * 100, valid: 0 })); assert.equal(h.editor.getPosePresentation(), null);
+    feed(); h.editor.onSourceDisconnect(); assert.equal(h.editor.getPosePresentation(), null);
+    assert.equal(h.editor.getCurrentRawPose(), null);
+  } finally { h.destroy(); }
+});
+
+test("new P1 frame, boot, geometry and source replace held coordinates without rebinding routes", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    const canonical = JSON.stringify(h.editor.getRoute());
+    h.editor.acceptPose(pose()); h.now(600);
+    for (const next of [pose({ frame_seq: 3, seq: 11, time_ms: 1100, x_mm: 3000 }),
+      pose({ boot_id: 32, frame_seq: 1, seq: 12, time_ms: 1200, x_mm: 4000 }),
+      pose({ boot_id: 32, frame_seq: 1, seq: 13, time_ms: 1300, x_mm: 5000, wheel_diameter_um: 70000 })]) {
+      h.editor.acceptPose(next);
+      assert.deepEqual(h.editor.getPosePresentation().pose, next);
+      assert.equal(h.editor.getPosePresentation().fresh, true);
+    }
+    h.editor.acceptPose(pose({ boot_id: 32, frame_seq: 1, seq: 14, time_ms: 1400, x_mm: 6000 }), 0, { source: "espnow" });
+    assert.equal(h.editor.getPosePresentation().pose.x_mm, 6000);
+    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
   } finally { h.destroy(); }
 });

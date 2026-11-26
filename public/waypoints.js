@@ -2,7 +2,7 @@ import {
   MAX_ROUTE_FILE_BYTES, createRoute, validateRoute,
   parseRoute, serializeRoute, routeLength, addPoint, movePoint, removePoint, reorderPoint,
 } from "./routes.js";
-import { NavigationRecorder, validatePose } from "./navigation.js";
+import { NavigationRecorder, POSE_MAX_AGE_MS, validatePose } from "./navigation.js";
 
 export const ROUTE_LIBRARY_KEY = "acar.routes.v1";
 export const ROUTE_DRAFT_KEY = "acar.route-draft.v1";
@@ -70,6 +70,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   let view = { x: 0, y: 0, span: 10 }, size = { width: 600, height: 220 };
   let history = [], gesture = null, destroyed = false, revision = 0, importNumber = 0;
   const navigation = new NavigationRecorder();
+  // Display history never participates in currentPose, X capture or zeroing.
+  let posePresentation = null;
   let alignPending = false, viewReference = null;
   const listeners = [], urls = new Set(), timers = new Set();
   const number = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 2 });
@@ -222,12 +224,33 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   }
   function displayedPoint(point) { return rawToView(point, viewReference); }
   function displayedPoints() { return route.points.map(displayedPoint); }
+  function getPosePresentation() {
+    if (!posePresentation) return null;
+    const now = clock(), { pose, expiresAt } = posePresentation;
+    return { pose: { ...pose }, ageMs: Math.max(0, POSE_MAX_AGE_MS + now - expiresAt),
+      fresh: navigation.fresh(now) && now < expiresAt && navigation.pose === posePresentation.record };
+  }
+  function updatePosePresentation(result) {
+    if (result.kind === "replay") return;
+    if (["invalid", "disconnected", "frame", "source", "geometry"].includes(result.kind)) posePresentation = null;
+    if (result.kind === "invalid" || result.kind === "disconnected" || navigation.pose?.valid !== 1 || navigation.expiresAt === null) {
+      posePresentation = null; return;
+    }
+    // A duplicate can shorten an existing display deadline, never recreate a
+    // display cleared by a disconnect/reset or extend the sample's age.
+    if (result.pose) posePresentation = { pose: { ...navigation.pose }, record: navigation.pose, expiresAt: navigation.expiresAt };
+    else if (posePresentation?.record === navigation.pose) posePresentation.expiresAt = Math.min(posePresentation.expiresAt, navigation.expiresAt);
+  }
+  function clearPosePresentation() {
+    posePresentation = null; renderNavigation(); renderMap();
+  }
   function resetReference() {
     const hadReference = viewReference !== null;
     if (gesture?.kind === "point" && gesture.changed) { route = gesture.original; history.pop(); revision++; saveDraft(); }
     if (gesture && svg.hasPointerCapture?.(gesture.pointer)) svg.releasePointerCapture(gesture.pointer);
     gesture = null; importNumber++;
     viewReference = null; navigation.pause(); alignPending = false;
+    if (posePresentation && !getPosePresentation().fresh) posePresentation = null;
     render();
     return hadReference;
   }
@@ -264,13 +287,15 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     record.setAttribute("aria-pressed", String(navigation.recording));
     align.hidden = !pose || !route.points.length || (sameOrigin(pose) && !alignPending);
     align.textContent = alignPending ? "Confirmar origen" : "Alinear origen";
-    const point = pose ? displayedPoint({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }) : null;
-    poseCaption.textContent = pose
-      ? `${viewReference ? "Vista relativa" : "Odometría"} · X ${number.format(point.x)} · Y ${number.format(point.y)} m · giro ${number.format(rawHeadingToView(pose.heading_mdeg / 1000, viewReference))}°${route.points.length && !sameOrigin(pose) ? " · origen sin alinear" : ""}`
+    const presentation = getPosePresentation(), shown = presentation?.pose;
+    const point = shown ? displayedPoint({ x: shown.x_mm / 1000, y: shown.y_mm / 1000 }) : null;
+    poseCaption.textContent = shown
+      ? `${presentation.fresh ? viewReference ? "Vista relativa" : "Odometría" : "Última posición · vencida"} · X ${number.format(point.x)} · Y ${number.format(point.y)} m · giro ${number.format(rawHeadingToView(shown.heading_mdeg / 1000, viewReference))}° · edad ${number.format(presentation.ageMs / 1000)} s${route.points.length && !sameOrigin(shown) ? " · origen sin alinear" : ""}${presentation.fresh ? "" : " · X no graba"}`
       : "Sin posición vigente del carrito · X no graba";
+    poseCaption.dataset.state = shown ? presentation.fresh ? "live" : "stale" : "waiting";
   }
   function renderCar() {
-    const pose = navigation.currentPose(clock());
+    const presentation = getPosePresentation(), pose = presentation?.pose;
     if (!pose || (route.points.length && !sameOrigin(pose))) {
       carMarker?.remove(); carMarker = null; carTransform = null; return;
     }
@@ -283,6 +308,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const point = worldToScreen(displayedPoint({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }), view, size);
     const transform = `translate(${point.x} ${point.y}) rotate(${-rawHeadingToView(pose.heading_mdeg / 1000, viewReference)})`;
     if (transform !== carTransform) { carMarker.setAttribute("transform", transform); carTransform = transform; }
+    carMarker.setAttribute("opacity", presentation.fresh ? "1" : ".7");
+    carMarker.setAttribute("aria-label", presentation.fresh ? "Posición y rumbo estimados del carrito" : `Última posición vencida del carrito, edad ${number.format(presentation.ageMs / 1000)} segundos`);
   }
   function renderMap() {
     const snapshot = [route, viewReference, view.x, view.y, view.span, size.width, size.height, selected, mode];
@@ -398,7 +425,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   function acceptPose(value, ageMs = 0, options = {}) {
     const wasRecording = navigation.recording;
     const result = navigation.acceptPose(value, options.observedAt ?? clock(), ageMs, options.source || "usb");
-    navigationPoseResult(result, wasRecording); renderNavigation(); renderMap();
+    navigationPoseResult(result, wasRecording); updatePosePresentation(result); renderNavigation(); renderMap();
     return result;
   }
   function acceptCapture(value, options = {}) {
@@ -410,6 +437,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const wasRecording = navigation.recording;
     const result = navigation.acceptNavigation(value, options.observedAt ?? clock(), options);
     navigationPoseResult(result.pose, wasRecording);
+    updatePosePresentation(result.pose);
     for (const event of result.events) consumeCapture(event);
     if (result.pausedForDrop) message("Grabación X pausada: se perdieron eventos. Revisa la ruta antes de continuar.", true);
     renderNavigation(); renderMap(); return result;
@@ -417,6 +445,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   function onSourceDisconnect() {
     resetReference();
     const wasRecording = navigation.disconnect(); alignPending = false;
+    posePresentation = null;
     if (wasRecording) message("Grabación X pausada: conexión interrumpida. Vuelve a habilitar con posición vigente.", true);
     renderNavigation(); renderMap();
   }
@@ -591,6 +620,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     resize,
     getRoute: () => validateRoute(route, { allowDraft: true }),
     getCurrentRawPose: () => navigation.currentPose(clock()),
+    getPosePresentation,
+    clearPosePresentation,
     canZeroReference,
     zeroReference,
     resetReference,

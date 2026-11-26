@@ -7,6 +7,11 @@ const newer = (value, previous) => value !== previous && ((value - previous) >>>
 const frameKey = value => `${value.boot_id}:${value.origin_seq}`;
 const headingValid = value => value.boot_id !== 0 && value.origin_seq !== 0 && value.flags === 31 &&
   value.calibration === 2 && value.fault === 0 && value.age_ms <= IMU_SOURCE_MAX_AGE_MS;
+const relativeHeading = (record, reference, source) => {
+  const raw = record?.yaw_mdeg ?? 0;
+  const origin = reference && record && reference.frame === frameKey(record) && reference.source === source ? reference.yaw : null;
+  return (origin === null ? raw : ((raw - origin + 180000) % 360000 + 360000) % 360000 - 180000) / 1000;
+};
 
 export function validateImuRecord(value) {
   if (!value || typeof value !== "object" || Array.isArray(value) || !keys.slice(0, 8).every(key => uint32(value[key])) ||
@@ -60,15 +65,18 @@ export class ImuTracker {
   }
   view(now) {
     const valid = this.fresh(now);
-    const raw = this.observation?.yaw_mdeg ?? 0;
-    const reference = this.reference && this.observation && this.reference.frame === frameKey(this.observation) &&
-      this.reference.source === this.source ? this.reference.yaw : null;
-    const relative = reference === null ? raw : ((raw - reference + 180000) % 360000 + 360000) % 360000 - 180000;
-    return { valid, headingError: valid ? relative / 1000 : null,
+    return { valid, headingError: valid ? relativeHeading(this.observation, this.reference, this.source) : null,
       status: unavailableReason(this.observation, valid), authoritative: this.authoritative,
       boot_id: this.observation?.boot_id ?? null, origin_seq: this.observation?.origin_seq ?? null,
       time_ms: this.observation?.time_ms ?? null,
       age_ms: this.expiresAt === null ? null : IMU_MAX_AGE_MS - (this.expiresAt - now) };
+  }
+  // Presentation only: calibration/flags remain mandatory, while observer
+  // expiry is reported explicitly. Never use this to zero a reference.
+  headingPresentation(now) {
+    if (!Number.isFinite(now) || !this.observation || !headingValid(this.observation) || this.expiresAt === null) return null;
+    return { headingError: relativeHeading(this.observation, this.reference, this.source),
+      age_ms: IMU_MAX_AGE_MS + now - this.expiresAt };
   }
   canZeroReference(now) { return this.fresh(now); }
   zeroReference(now) {

@@ -143,3 +143,28 @@ test("local zero survives transient invalidity but clears for a new origin, boot
   tracker.zeroReference(50); tracker.disconnect();
   assert.equal(tracker.reference, null); assert.equal(tracker.view(51).headingError, null);
 });
+
+test("heading presentation preserves calibrated angles and honest age while expired tracker gates stay closed", () => {
+  const tracker = new ImuTracker(); tracker.accept(sample(), 0, 100);
+  const deadline = tracker.expiresAt;
+  assert.deepEqual(tracker.headingPresentation(deadline), { headingError: 90, age_ms: 500 });
+  assert.equal(tracker.view(deadline).valid, false); assert.equal(tracker.view(deadline).headingError, null);
+  assert.equal(tracker.canZeroReference(deadline), false); assert.equal(tracker.zeroReference(deadline), false);
+  tracker.accept(sample(), 400, 100);
+  assert.equal(tracker.expiresAt, deadline);
+  assert.equal(tracker.headingPresentation(600).age_ms, 715);
+  tracker.accept(sample({ seq: 11, time_ms: 1100, yaw_mdeg: -45000 }), 700, 800);
+  assert.equal(tracker.view(700).valid, false);
+  assert.deepEqual(tracker.headingPresentation(700), { headingError: -45, age_ms: 815 });
+});
+
+test("heading presentation never promotes an uncalibrated, invalid, missing-reference or disconnected record", () => {
+  for (const changes of [{ flags: 7, calibration: 0 }, { flags: 7, calibration: 1 },
+    { flags: 15, fault: 2 }, { flags: 15, origin_seq: 0 }, { flags: 0, boot_id: 0, origin_seq: 0 }]) {
+    const tracker = new ImuTracker(); tracker.accept(sample(changes), 0);
+    assert.equal(tracker.headingPresentation(1000), null);
+  }
+  const tracker = new ImuTracker(); tracker.accept(sample(), 0); tracker.zeroReference(0);
+  assert.equal(tracker.headingPresentation(500).headingError, 0);
+  tracker.disconnect(); assert.equal(tracker.headingPresentation(500), null);
+});

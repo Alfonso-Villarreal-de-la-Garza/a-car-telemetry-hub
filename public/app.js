@@ -64,6 +64,7 @@ let sensorTimer = null;
 let imuTimer = null, legacyImuTimer = null;
 let currentFront = "na", legacyHeading = null;
 const imu = new ImuTracker();
+let imuPresentation = null;
 let controlExpected = false;
 let pendingControlFrame = null;
 let lastControl = null;
@@ -223,7 +224,8 @@ setInterval(renderDiagnostics, 500);
 
 function renderOdometry() {
   const now = performance.now(), real = mode === "serial" || mode === "esp32";
-  const candidate = real ? waypointEditor.getCurrentRawPose?.() : null;
+  const presentation = real ? waypointEditor.getPosePresentation?.() : null;
+  const candidate = presentation?.pose;
   const pose = candidate?.valid === 1 && [candidate.x_mm, candidate.y_mm, candidate.heading_mdeg].every(Number.isFinite) ? candidate : null;
   const point = pose ? rawToView({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }, wheelReference?.pose_origin) : null;
   const angle = pose ? rawHeadingToView(pose.heading_mdeg / 1000, wheelReference?.pose_origin) : null;
@@ -233,6 +235,8 @@ function renderOdometry() {
   byId("odometry-heading").title = "Odometría P1 · giro antihorario positivo; independiente del giro relativo de la IMU";
   const body = byId("odometry-car");
   body.toggleAttribute("hidden", pose === null);
+  body.dataset.state = pose ? presentation.fresh ? "live" : "stale" : "waiting";
+  for (const id of ["odometry-x", "odometry-y", "odometry-heading"]) byId(id).dataset.state = body.dataset.state;
   body.style.transform = angle === null ? "" : `rotate(${-angle}deg)`;
   const freshWheels = real && lastWheelSnapshot && lastControl?.valid === 15 &&
     now >= lastWheelSnapshot.receivedAt && now - lastWheelSnapshot.receivedAt < wheelReferenceMaxAgeMs &&
@@ -240,7 +244,8 @@ function renderOdometry() {
   // Reported RPM already includes the configurable encoder sign. Undo it,
   // then apply the physical forward signs used by STM32 odometry.c.
   const forwardSigns = [-1, 1, -1, 1];
-  const diameter = pose ? pose.wheel_diameter_um / 1000000 : 0.068;
+  const currentPose = real ? waypointEditor.getCurrentRawPose?.() : null;
+  const diameter = currentPose ? currentPose.wheel_diameter_um / 1000000 : 0.068;
   const velocity = freshWheels ? channels.reduce((sum, channel, index) => sum +
     lastControl.readings[channel].rpm * lastControl.readings[channel].sign * forwardSigns[index], 0) / 4 * Math.PI * diameter / 60 : null;
   byId("odometry-speed").textContent = velocity === null ? "—" : `${decimal.format(velocity)} m/s`;
@@ -249,16 +254,18 @@ function renderOdometry() {
     ? ["Desarmado", "Preparando controladores", "Motores activos", "Falla de motores"][lastControl.state] : "sin estado de control reciente";
   const caption = byId("odometry-status");
   caption.textContent = pose
-    ? `Odometría P1 · ${wheelReference?.pose_origin ? "vista relativa" : "pose vigente"} · giro antihorario + · ${control}`
+    ? `${presentation.fresh ? "Odometría P1" : "Última posición P1 · vencida"}${wheelReference?.pose_origin ? " · vista relativa" : ""} · giro antihorario + · edad ${decimal.format(presentation.ageMs / 1000)} s · ${control}`
     : mode === "demo" ? "Demostración · sin pose P1 simulada" : `Sin posición P1 vigente · ${control}`;
-  caption.dataset.state = pose ? "live" : "waiting";
+  caption.dataset.state = pose && presentation.fresh ? "live" : "waiting";
 }
-setInterval(renderOdometry, 100);
+setInterval(renderCurrentSensors, 100);
 
 function renderSensors(frame) {
   const error = frame?.headingError;
   const shownError = error == null ? null : Math.round(error * 10) / 10;
   car.toggleAttribute("hidden", shownError === null);
+  car.dataset.state = shownError === null ? "waiting" : frame?.held ? "stale" : "live";
+  imuHeadingError.dataset.state = car.dataset.state;
   car.style.setProperty("--heading-error", `${shownError ?? 0}deg`);
   imuHeadingError.textContent = shownError === null ? "—" : `${heading.format(shownError)}°`;
   imuDirection.textContent = shownError === null ? "Sin rumbo"
@@ -274,10 +281,15 @@ function renderSensors(frame) {
 }
 
 function renderCurrentSensors() {
-  const view = imu.authoritative ? imu.view(performance.now()) : {
+  const now = performance.now();
+  let view = imu.authoritative ? imu.view(now) : {
     headingError: legacyHeading,
     status: legacyHeading === null ? "En espera de la IMU" : mode === "demo" ? "Datos simulados" : "Giro relativo de la IMU · formato anterior",
   };
+  if (imu.authoritative && !view.valid && imuPresentation) {
+    view = { ...view, headingError: imuPresentation.headingError, held: true,
+      status: `Último giro IMU · vencido · edad ${decimal.format((500 + now - imuPresentation.expiresAt) / 1000)} s` };
+  } else if (view.valid) view = { ...view, status: `${view.status} · edad ${decimal.format(view.age_ms / 1000)} s` };
   renderSensors({ ...view, front: currentFront });
   updateZeroReferenceButton();
   renderOdometry();
@@ -291,15 +303,26 @@ function clearSensors() {
 
 function clearAllSensors() {
   clearTimeout(imuTimer); clearTimeout(legacyImuTimer);
-  imu.disconnect(); legacyHeading = null;
+  imu.disconnect(); imuPresentation = null; legacyHeading = null;
   clearSensors();
 }
 
 function consumeImu(value, deliveryAgeMs = 0, envelope = false, source = "wifi") {
   const now = performance.now();
   const result = envelope ? imu.acceptEnvelope(value, now, { deliveryAgeMs, source }) : imu.accept(value, now);
-  if (result.kind === "invalid" || result.kind === "replay") return;
+  if (result.kind === "replay") return;
+  if (result.kind === "invalid") { imuPresentation = null; renderCurrentSensors(); return; }
   checkReferenceEpoch();
+  const observation = imu.observation;
+  // Only an accepted, calibrated heading may survive observer expiry.
+  // Uncalibrated/invalid flags and a different source/reference erase it.
+  if (observation?.flags !== 31 || (imuPresentation &&
+      (imuPresentation.source !== imu.source || imuPresentation.boot_id !== observation.boot_id ||
+       imuPresentation.origin_seq !== observation.origin_seq))) imuPresentation = null;
+  const acceptedHeading = result.kind !== "same" || imuPresentation ? imu.headingPresentation(now) : null;
+  if (acceptedHeading) imuPresentation = { headingError: acceptedHeading.headingError,
+    expiresAt: imu.expiresAt, source: imu.source, boot_id: observation.boot_id, origin_seq: observation.origin_seq };
+  else if (imuPresentation) imuPresentation.expiresAt = Math.min(imuPresentation.expiresAt, imu.expiresAt);
   if (imu.authoritative) { clearTimeout(legacyImuTimer); legacyHeading = null; }
   clearTimeout(imuTimer);
   renderCurrentSensors();
@@ -350,7 +373,7 @@ function renderWheelPositions() {
 }
 
 function resetLocalReferences() {
-  wheelReference = null; imu.resetReference();
+  wheelReference = null; imu.resetReference(); imuPresentation = null;
   waypointEditor.resetReference?.();
   renderWheelPositions();
   renderCurrentSensors();
@@ -395,6 +418,7 @@ function zeroReferences() {
   if (!result.ok) { setStatus(result.message, "waiting"); return false; }
   // All commits are synchronous after the same freshness/epoch checks.
   imu.zeroReference(now);
+  imuPresentation = null;
   wheelReference = { mode, boot_id: pose.boot_id, frame_seq: pose.frame_seq,
     pose_origin: createViewReference(pose),
     wheel_diameter_um: pose.wheel_diameter_um, track_um: pose.track_um,
@@ -594,6 +618,7 @@ function snapshotCallbacks(source) {
     },
     onReset() {
       resetLocalReferences(); lastWheelSnapshot = null; clearReadings(); clearSensors();
+      waypointEditor.clearPosePresentation?.(); renderOdometry();
       consumeImu(null, 0, true, source);
     },
   };

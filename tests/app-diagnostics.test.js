@@ -58,6 +58,7 @@ function harness({ navigation = null, waypoint = null } = {}) {
     mountPidView() {}, updatePidView(frame) { captures.pid = frame; },
     clearPidView() { captures.pid = null; captures.pidClears++; },
     mountWaypointEditor() {
+      let presentationCleared = false;
       const forward = navigation && {
         onSourceDisconnect: () => navigation.disconnect(),
         acceptPose: (value, age = 0, options = {}) => navigation.acceptPose(value, clock.now, age, options.source || "usb"),
@@ -66,9 +67,19 @@ function harness({ navigation = null, waypoint = null } = {}) {
         acceptNavigation: (value, options = {}) => navigation.acceptNavigation(value, clock.now, options),
       };
       return { ...Object.fromEntries(["onSourceDisconnect", "acceptPose", "acceptCapture", "acceptDrops", "acceptNavigation"]
-        .map(name => [name, (...args) => { captures.navigation.push({ name, args }); return forward?.[name](...args); }])),
+        .map(name => [name, (...args) => {
+          captures.navigation.push({ name, args }); const result = forward?.[name](...args);
+          const poseResult = result?.kind ? result : result?.pose;
+          if (name === "onSourceDisconnect") presentationCleared = true;
+          else if (poseResult?.pose?.valid === 1) presentationCleared = false;
+          return result;
+        }])),
         canZeroReference: () => waypoint?.allowed ?? false,
         getCurrentRawPose: () => waypoint ? waypoint.fresh ? { ...waypoint.pose } : null : navigation?.currentPose(clock.now) ?? null,
+        getPosePresentation: () => waypoint ? waypoint.fresh ? { pose: { ...waypoint.pose }, fresh: true, ageMs: 0 } : null
+          : !presentationCleared && navigation?.pose?.valid === 1 && navigation.expiresAt !== null
+            ? { pose: { ...navigation.pose }, fresh: navigation.fresh(clock.now), ageMs: 500 + clock.now - navigation.expiresAt } : null,
+        clearPosePresentation() { presentationCleared = true; },
         zeroReference() {
           waypoint.calls++;
           if (!waypoint.commitAllowed) return { ok: false, message: "No se pudo alinear el mapa." };
@@ -89,7 +100,7 @@ function harness({ navigation = null, waypoint = null } = {}) {
     Blob,
   };
   const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
-    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, zeroReferences, updateZeroReferenceButton, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}) };";
+    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}) };";
   const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
   const advanceTo = now => {
     for (;;) {
@@ -146,7 +157,8 @@ test("actual GUI decodes fragmented ESP-NOW USB and expires wheel, diagnostic an
   receive(json + "\n{bad}\n" + lines(1400).join("\n") + "\n");
   assert.equal(h.api.getRawState().diagnosticTelemetryAt, -150);
   h.advanceTo(334); assert.equal(h.get("sensor-car").hidden, false);
-  h.advanceTo(335); assert.equal(h.get("sensor-car").hidden, true);
+  h.advanceTo(335); assert.equal(h.get("sensor-car").hidden, false);
+  assert.equal(h.get("sensor-car").dataset.state, "stale");
   h.advanceTo(850); assert.equal(h.get("lf-counts").textContent, "—");
   h.api.renderDiagnostics();
   assert.match(h.get("diagnostic-freshness").textContent, /sin actualización reciente/);
@@ -174,12 +186,16 @@ test("waiting ESP-NOW wheel snapshots preserve independently fresh P1 and IMU th
     assert.equal(h.get("lf-counts").textContent, "—");
   }
   h.advanceTo(500); h.api.renderOdometry();
-  assert.equal(h.get("imu-heading-error").textContent, "—");
-  assert.equal(h.get("odometry-x").textContent, "—");
-  assert.equal(h.get("odometry-car").hidden, true);
+  h.api.renderCurrentSensors();
+  assert.equal(h.get("imu-heading-error").textContent, "-90°");
+  assert.equal(h.get("sensor-car").dataset.state, "stale");
+  assert.equal(h.get("odometry-x").textContent, "1.50 m");
+  assert.equal(h.get("odometry-car").hidden, false);
+  assert.match(h.get("odometry-status").textContent, /Última posición.*vencida.*edad 0.50 s/);
+  assert.equal(navigation.currentPose(500), null);
 });
 
-test("vehicle overview uses actual P1 heading and signed four-wheel speed, then expires instead of inventing zero", () => {
+test("vehicle overview retains expired P1 as stale while estimated wheel speed still expires", () => {
   const navigation = new NavigationRecorder(), h = harness({ navigation }); h.api.setMode("serial");
   const wire = readFileSync(new URL("./fixtures/navigation_wire.txt", import.meta.url), "utf8").split(/\r?\n/)[0];
   h.api.consume(wire); wheelLines().forEach(h.api.consume);
@@ -197,10 +213,12 @@ test("vehicle overview uses actual P1 heading and signed four-wheel speed, then 
   const turn = wheelLines(1300).map(line => line.replace("rpm_milli=100000,100000,100000,100000", "rpm_milli=-100000,100000,-100000,100000"));
   turn.forEach(h.api.consume); assert.equal(h.get("odometry-speed").textContent, "0.00 m/s");
   h.advanceTo(500); h.api.renderOdometry();
-  assert.equal(h.get("odometry-x").textContent, "—");
-  assert.equal(h.get("odometry-heading").textContent, "—");
+  assert.equal(h.get("odometry-x").textContent, "1.50 m");
+  assert.equal(h.get("odometry-heading").textContent, "+90°");
   assert.equal(h.get("odometry-speed").textContent, "—");
-  assert.equal(h.get("odometry-car").hidden, true);
+  assert.equal(h.get("odometry-car").hidden, false);
+  assert.equal(h.get("odometry-car").dataset.state, "stale");
+  assert.equal(navigation.currentPose(500), null);
 });
 
 test("actual GUI wires Wi-Fi callbacks, separates live fields, retains evidence through stale data and reboot", async () => {
@@ -412,17 +430,17 @@ test("USB I1 owns the relative heading without legacy placeholders renewing its 
   assert.match(h.get("imu-heading-error").textContent, /90/);
   assert.match(h.get("ultrasonic-distance").textContent, /25/);
   h.advanceTo(485); // I1 source age15 means expiry is500-15, unchanged by legacy input.
-  assert.equal(h.get("imu-heading-error").textContent, "—");
-  assert.equal(h.get("sensor-car").hidden, true);
+  assert.equal(h.get("imu-heading-error").textContent, "+90°");
+  assert.equal(h.get("sensor-car").dataset.state, "stale");
   assert.match(h.get("ultrasonic-distance").textContent, /25/);
   h.api.consume("sensor t=1500 yaw=0 front=30");
-  assert.equal(h.get("imu-direction").textContent, "Sin rumbo");
+  assert.equal(h.get("imu-direction").textContent, "Derecha");
   h.api.setMode("idle"); h.api.setMode("serial");
   h.api.consume("sensor t=1600 yaw=-45 front=na");
   assert.equal(h.get("imu-direction").textContent, "Izquierda");
 });
 
-test("Wi-Fi IMU remains fresh during wheel waiting then expires independently and explicit null never shows aligned zero", () => {
+test("Wi-Fi IMU retains a labelled stale heading during wheel waiting and explicit null clears it", () => {
   const imuWires = readFileSync(new URL("./fixtures/imu_wire.txt", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
   const h = harness(); h.api.connectEsp32(); const callbacks = h.captures.wireless;
   callbacks.onImu({ wire: imuWires[0], age_ms: 42 }, 100);
@@ -430,7 +448,9 @@ test("Wi-Fi IMU remains fresh during wheel waiting then expires independently an
   callbacks.onWaiting("Esperando ruedas");
   assert.equal(h.get("imu-direction").textContent, "Derecha");
   h.advanceTo(342); assert.equal(h.get("sensor-car").hidden, false);
-  h.advanceTo(343); assert.equal(h.get("sensor-car").hidden, true);
+  h.advanceTo(343); assert.equal(h.get("sensor-car").hidden, false);
+  assert.equal(h.get("sensor-car").dataset.state, "stale");
+  assert.match(h.get("sensor-status").textContent, /Último giro IMU.*vencido.*edad 0.50 s/);
   callbacks.onImu({ wire: imuWires[1], age_ms: 42 }, 0);
   assert.equal(h.get("imu-direction").textContent, "Izquierda");
   callbacks.onImu(null, 0);
@@ -468,6 +488,46 @@ function imuFrame(changes = {}) {
   }
   return `@${payload}*${crc.toString(16).padStart(4, "0")}\n`;
 }
+
+test("held calibrated IMU ages without duplicate renewal and invalid or uncalibrated input clears it", () => {
+  const h = harness(); h.api.setMode("serial");
+  const valid = imuFrame(); h.api.consume(valid);
+  h.advanceTo(600); h.api.renderCurrentSensors();
+  assert.equal(h.get("imu-heading-error").textContent, "+90°");
+  assert.equal(h.get("sensor-car").dataset.state, "stale");
+  assert.match(h.get("sensor-status").textContent, /edad 0.62 s/);
+  h.api.consume(valid); h.api.renderCurrentSensors();
+  assert.match(h.get("sensor-status").textContent, /vencido.*edad 0.62 s/);
+  h.api.consume(imuFrame({ seq: 11, time_ms: 1100, flags: 7, calibration: 0 }));
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  h.advanceTo(1500); h.api.renderCurrentSensors();
+  assert.equal(h.get("sensor-car").hidden, true);
+  h.api.consume(imuFrame({ seq: 12, time_ms: 1200 }));
+  h.api.consume("@I1,bad CRC");
+  h.advanceTo(2000); h.api.renderCurrentSensors();
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  h.api.consume(imuFrame({ seq: 12, time_ms: 1200 })); h.api.renderCurrentSensors();
+  assert.equal(h.get("imu-heading-error").textContent, "—"); // A duplicate cannot recreate explicitly cleared history.
+});
+
+test("ESP-NOW can present an accepted calibrated heading already expired in transit, then session reset clears held views", () => {
+  const navigation = new NavigationRecorder(), h = harness({ navigation });
+  h.api.setMode("serial"); const receive = h.api.createSerialReceiver();
+  const p1 = readFileSync(new URL("./fixtures/navigation_wire.txt", import.meta.url), "utf8").split(/\r?\n/)[0];
+  const value = { bridge: "espnow", receiver_session: 99, publication_sequence: 1, transport_age_ms: 100,
+    snapshot: { schema: 1, session: 42, sequence: 0, age_ms: 0, waiting_for_stm32: true,
+      imu: { wire: imuFrame().trim(), age_ms: 400 }, navigation: { pose: p1, pose_age_ms: 400, events: [] } } };
+  receive(JSON.stringify(value) + "\n"); h.api.renderCurrentSensors();
+  assert.equal(h.get("imu-heading-error").textContent, "+90°");
+  assert.equal(h.get("sensor-car").dataset.state, "stale");
+  assert.match(h.get("sensor-status").textContent, /edad 0.52 s/);
+  assert.equal(navigation.currentPose(0), null);
+  assert.equal(h.api.zeroReferences(), false);
+  value.receiver_session = 100; receive(JSON.stringify(value) + "\n");
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  assert.equal(h.get("odometry-x").textContent, "—");
+  h.api.setMode("idle"); assert.equal(h.get("sensor-car").hidden, true);
+});
 const zeroWaypoint = () => ({ allowed: true, fresh: true, commitAllowed: true, calls: 0, zeroed: false,
   pose: { boot_id: 91, frame_seq: 1, seq: 10, time_ms: 1000, valid: 1,
     x_mm: 1500, y_mm: -2000, heading_mdeg: 90000, wheel_diameter_um: 68000, track_um: 200000 } });
@@ -477,6 +537,18 @@ function wheelLines(time = 1000, count = -1132) {
   value[1] = value[1].replace("rpm_milli=0,0,0,0", "rpm_milli=100000,100000,100000,100000");
   return value;
 }
+
+test("local Reset clears held IMU history and an expired duplicate cannot restore it", () => {
+  const h = harness({ waypoint: zeroWaypoint() }); h.api.setMode("serial");
+  const wire = imuFrame(); h.api.consume(wire); wheelLines().forEach(h.api.consume);
+  assert.equal(h.api.zeroReferences(), true);
+  assert.equal(h.get("imu-heading-error").textContent, "0°");
+  h.advanceTo(600); h.api.renderCurrentSensors();
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  h.api.consume(wire); h.api.renderCurrentSensors();
+  assert.equal(h.get("imu-heading-error").textContent, "—");
+  assert.equal(h.api.zeroReferences(), false);
+});
 
 test("Reset shares map view coordinates with vehicle odometry while preserving raw P1, routes and IMU sign", () => {
   const waypoint = zeroWaypoint(), canonicalRoute = { points: [{ x: 1.5, y: -2 }, { x: 1.5, y: -1 }] };
