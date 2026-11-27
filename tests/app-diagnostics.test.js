@@ -140,7 +140,7 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
     prepareDisplayedReferenceZero(...args) { const plan = super.prepareDisplayedReferenceZero(...args); return plan.ok ? { ...plan, commit: () => false } : plan; }
   };
   const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
-    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, remoteClient, autonomyRun, applyPidGains, sendRemoteConfiguration, writeRemoteCommand, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
+    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, remoteClient, autonomyRun, applyPidGains, sendRemoteConfiguration, writeRemoteCommand, renderRemoteControls, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
   const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
   const advanceTo = now => {
     for (;;) {
@@ -199,6 +199,35 @@ test("actual app sends gain C1 only through the current ESP-NOW USB receiver and
   accept(envelope(2,1100,gains,{wire:remoteProtocol.remoteWire(`A1,${request.clientSession},${request.request},1,0,91,0`).trim(),age_ms:0}));
   const result=await pending; assert.equal(result.verified,true); assert.equal(h.captures.pid.readings.lf.ki,Math.fround(.02));
   h.api.setMode("demo"); await assert.rejects(h.api.applyPidGains("lf",gains),/ESP-NOW/); assert.equal(writes.length,1);
+});
+
+test("actual app reports fresh autonomous N1 instead of disarmed manual intent, preserves guards/faults and stops claiming autonomy at expiry", () => {
+  const h = harness(); h.api.prepareLidarPort({}); const accept = h.api.createSerialReceiver();
+  const send = (sequence, { autonomy = null, motorState = 2, motorFaults = 0, connected = true, guard = true } = {}) => {
+    const sample = lines(1000 + sequence * 100);
+    sample[1] = sample[1].replace("state=0 faults=0", `state=${motorState} faults=${motorFaults}`);
+    const value = { schema:1, session:42, sequence, age_ms:0, lines:sample, boot:{esp_session:42,stm_boot_id:91},
+      manual:{connected,ble_guard:guard,permission:0,stm_state:0,faults:0,valid:15,reason:0,ack_age:0},
+      navigation:{autonomy} };
+    accept(JSON.stringify({bridge:"espnow",receiver_session:99,publication_sequence:sequence,transport_age_ms:0,snapshot:value})+"\n");
+  };
+  const n1 = (sequence, state = 1) => ({ wire:remoteProtocol.remoteWire(`N1,91,1,${sequence},${1000+sequence*100},${state},0,23,100,0,0,1000,100,0,0,20000,20000,900`).trim(), age_ms:0 });
+  send(1,{autonomy:n1(1)});
+  assert.match(h.get("status").textContent,/Navegación autónoma activa/); assert.doesNotMatch(h.get("status").textContent,/Desarmado/);
+  assert.equal(h.api.autonomyRun.active,false,"another client's running N1 is displayed without taking lease ownership");
+  h.clock.now=100; send(2);
+  assert.match(h.get("status").textContent,/Navegación autónoma activa/,"following manual and wheel snapshots cannot overwrite fresh N1 status");
+  h.clock.now=600; h.api.renderRemoteControls();
+  assert.doesNotMatch(h.get("status").textContent,/Navegación autónoma activa|Desarmado/,"periodic rendering removes the autonomous label at N1 expiry without requiring another packet");
+  send(3);
+  assert.doesNotMatch(h.get("status").textContent,/Navegación autónoma activa|Desarmado/);
+  assert.match(h.get("status").textContent,/Motores activos.*sin estado autónomo reciente/);
+  h.clock.now=700; send(4,{autonomy:n1(2,3),motorState:0}); assert.match(h.get("status").textContent,/Desarmado/);
+  h.clock.now=800; send(5,{autonomy:n1(3),connected:false,guard:false});
+  assert.match(h.get("status").textContent,/Navegación autónoma activa.*Xbox desconectado.*supervisión Xbox perdida/);
+  assert.equal(h.get("status").dataset.state,"waiting");
+  h.clock.now=900; send(6,{motorState:3,motorFaults:1});
+  assert.match(h.get("status").textContent,/Falla de motores 0x1/); assert.equal(h.get("status").dataset.state,"error");
 });
 
 test("actual app publishes complete L1 scans separately from P1 and clears them at five seconds", () => {

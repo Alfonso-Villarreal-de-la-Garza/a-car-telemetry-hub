@@ -94,6 +94,7 @@ let selectedDiagnosticKey = null;
 const diagnosticDialog = byId("diagnostic-dialog");
 const diagnosticSelect = byId("diagnostic-history");
 let remoteQueued = 0;
+let wirelessCaptionState = null;
 const remoteClient = new RemoteCommandClient({ write: writeRemoteCommand, clock: () => performance.now(),
   onChange: renderRemoteControls, setTimeoutImpl: setTimeout, clearTimeoutImpl: clearTimeout });
 const autonomyRun = new AutonomyRun(remoteClient, { clock: () => performance.now(), onChange: renderRemoteControls,
@@ -106,6 +107,26 @@ const autonomyView = mountAutonomyView(pidView?.autonomyContainer, { run: autono
 function renderRemoteControls() {
   pidView?.setRemoteState?.({ problem: remoteClient.problem({ disarmed: true }), pending: remoteClient.pending.size > 0 });
   autonomyView?.render();
+  if (/^(?:ESP-NOW · USB · último estado recibido|Wi-Fi ·)/.test(status.textContent)) renderVehicleWirelessCaption();
+}
+
+function renderVehicleWirelessCaption(manual = null, source = null, ageMs = 0) {
+  const now = performance.now();
+  if (manual) wirelessCaptionState = { manual, source, receivedAt: now - Math.max(0, ageMs) };
+  const saved = wirelessCaptionState;
+  if (!saved || (mode !== "esp32" && !(mode === "serial" && serialBridgeActive))) return;
+  const manualFresh = now >= saved.receivedAt && now - saved.receivedAt < 1000;
+  const control = diagnosticControlIsFresh(now) ? lastControl : null;
+  const activeNavigation = autonomyRun.fresh(now) && autonomyRun.record.state === 1;
+  let caption = wirelessManualCaption(saved.manual);
+  if (control?.faults || control?.state === 3) caption = { text: `Wi-Fi · Falla de motores 0x${control.faults.toString(16).toUpperCase()} · ${saved.manual.connected ? "Xbox conectado" : "Xbox desconectado"}`, state: "error" };
+  else if (manualFresh && (saved.manual.faults || saved.manual.stm_state === 4)) { /* Preserve the authoritative fault caption. */ }
+  else if (activeNavigation || control?.state === 2) {
+    const guard = !manualFresh ? " · estado del mando sin actualizar" : !saved.manual.connected
+      ? " · supervisión Xbox perdida" : !saved.manual.ble_guard ? " · Xbox sin supervisión" : saved.manual.ack_age > 300 ? " · sin respuesta reciente del STM32" : "";
+    caption = { text: `Wi-Fi · ${activeNavigation ? "Navegación autónoma activa" : "Motores activos · sin estado autónomo reciente"} · ${saved.manual.connected ? "Xbox conectado" : "Xbox desconectado"}${guard}`, state: guard ? "waiting" : "live" };
+  } else if (!manualFresh) caption = { text: "Wi-Fi · sin datos recientes del carrito", state: "waiting" };
+  setStatus(saved.source === "espnow" ? caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB · último estado recibido") : caption.text, caption.state);
 }
 
 async function applyPidGains(wheel, gains) {
@@ -474,6 +495,7 @@ function setStatus(message, state = "idle") {
 function setMode(next) {
   if (next !== mode) {
     autonomyRun.disconnect(); remoteClient.setContext(null);
+    wirelessCaptionState = null;
     clearLidar();
     diagnosticReceivedAt = null;
     waypointEditor.onSourceDisconnect();
@@ -794,7 +816,7 @@ function snapshotCallbacks(source) {
       renderRemoteControls();
     },
     onRemoteAck(wire, ageMs) { remoteClient.acceptAck(wire, ageMs); renderRemoteControls(); },
-    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); renderRemoteControls(); },
+    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); renderVehicleWirelessCaption(); renderRemoteControls(); },
     onSnapshot(snapshot, reset, timing = {}) {
       if (reset) {
         mappingView.disconnect();
@@ -803,8 +825,7 @@ function snapshotCallbacks(source) {
       }
       serialDataAgeMs = bridge ? timing.ageMs : 0;
       try { snapshot.lines.forEach(consume); } finally { serialDataAgeMs = 0; }
-      const caption = wirelessManualCaption(snapshot.manual);
-      setStatus(bridge ? caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB · último estado recibido") : caption.text, caption.state);
+      renderVehicleWirelessCaption(snapshot.manual, source, bridge ? timing.ageMs : snapshot.ageMs ?? 0);
       renderDiagnostics();
     },
     onWaiting(message) {
@@ -822,8 +843,7 @@ function snapshotCallbacks(source) {
     },
     onImu(value, deliveryAgeMs) { consumeImu(value, deliveryAgeMs, true, source); },
     onManual(manual, deliveryAgeMs) {
-      const caption = wirelessManualCaption(manual);
-      setStatus(caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB · último estado recibido"), caption.state);
+      renderVehicleWirelessCaption(manual, source, deliveryAgeMs);
     },
     onNetwork(value) { diagnosticNetwork = readNetwork(value); renderDiagnostics(); },
     onTransport(value) {
