@@ -1,3 +1,4 @@
+import { PID_GAIN_KEYS, REMOTE_GAIN_MIN, REMOTE_GAIN_MAX, validatePidGain, validatePidGains } from "./remote-control.js";
 const wheels = ["lf", "rf", "lb", "rb"];
 const names = { lf: "Delantera izquierda", rf: "Delantera derecha", lb: "Trasera izquierda", rb: "Trasera derecha" };
 const number = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 2 });
@@ -12,6 +13,8 @@ const styles = `
   .pid-gain-editor { font-size:.73rem; border:1px solid var(--border,#d7e1ec); border-radius:.6rem; padding:.35rem .5rem; }
   .pid-gain-editor label { display:flex; align-items:center; gap:.25rem; }
   .pid-gain-editor input { width:5.5rem; min-width:0; padding:.25rem; font-size:.75rem; }
+  .pid-gain-editor input[aria-invalid="true"] { border-color:#b8322c; background:#fff7f5; }
+  .pid-gain-range { color:var(--muted,#52647a); font-size:.66rem; white-space:nowrap; }
   .pid-gain-editor button { padding:.3rem .5rem; }
   .pid-gain-editor p { margin:0; flex:1 1 18rem; font-size:.7rem; color:var(--muted,#52647a); }
   .pid-autonomy-host { min-height:0; }
@@ -247,8 +250,9 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
       </div>
       <div class="pid-gain-editor" aria-label="Editar ganancias PID provisionales">
         <strong data-pid-edit-wheel>LF</strong>
-        ${["kp", "ki", "kd"].map(key => `<label>${key.toUpperCase()} <input type="number" data-pid-gain="${key}" aria-label="Ganancia ${key.toUpperCase()} provisional" min="0" max="10" step="any" inputmode="decimal" disabled></label>`).join("")}
-        <button type="button" data-pid-apply disabled>Aplicar ganancias</button><p data-pid-gain-status>${gainNotice}</p>
+        ${PID_GAIN_KEYS.map(key => `<label>${key.toUpperCase()} <input type="number" data-pid-gain="${key}" aria-label="Ganancia ${key.toUpperCase()} provisional" aria-describedby="pid-gain-limits" min="${REMOTE_GAIN_MIN}" max="${REMOTE_GAIN_MAX}" step="any" inputmode="decimal" disabled></label>`).join("")}
+        <span class="pid-gain-range" id="pid-gain-limits">Cada ganancia: ${REMOTE_GAIN_MIN}–${REMOTE_GAIN_MAX}</span>
+        <button type="button" data-pid-apply disabled>Aplicar ganancias</button><p data-pid-gain-status role="status" aria-live="polite">${gainNotice}</p>
       </div>
       <div class="pid-table-wrap">
         <table class="pid-table">
@@ -309,16 +313,16 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
   tableRows.lf.dataset.selected = "true";
   observer = new ResizeObserver(queueDraw);
   observer.observe(container);
-  for (const input of container.querySelectorAll("[data-pid-gain]")) input.addEventListener("input", () => { gainDirty = true; });
+  for (const input of container.querySelectorAll("[data-pid-gain]")) input.addEventListener("input", () => { gainDirty = true; renderGainEditor(); });
   container.querySelector("[data-pid-apply]").addEventListener("click", async () => {
     if (gainPending || remotePending || gainProblem || !gainAction) return;
-    const gains = Object.fromEntries(["kp", "ki", "kd"].map(key => [key, container.querySelector(`[data-pid-gain="${key}"]`).value.trim()]));
-    if (!Object.values(gains).every(value => value !== "" && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 10)) {
-      gainNotice = "Escribe tres ganancias finitas entre 0 y 10; cero desactiva solo esa acción."; renderGainEditor(); return;
+    const checked = validatePidGains(Object.fromEntries(PID_GAIN_KEYS.map(key => [key, container.querySelector(`[data-pid-gain="${key}"]`).value])));
+    if (!checked.valid) {
+      gainNotice = checked.message; renderGainEditor(); return;
     }
     const wheel = selectedWheel;
     gainPending = true; gainNotice = `${wheel.toUpperCase()}: enviando; esperando aceptación y lectura de las ganancias reales.`; renderGainEditor();
-    try { await gainAction(wheel, Object.fromEntries(Object.entries(gains).map(([key, value]) => [key, Number(value)]))); gainDirty = false; gainNotice = `${wheel.toUpperCase()}: ganancias confirmadas por el carrito y por telemetría; almacenadas en RAM hasta reiniciar el STM32.`; }
+    try { await gainAction(wheel, checked.gains); gainDirty = false; gainNotice = `${wheel.toUpperCase()}: ganancias confirmadas por el carrito y por telemetría; almacenadas en RAM hasta reiniciar el STM32.`; }
     catch (error) { gainNotice = error.message; }
     finally { gainPending = false; renderGainEditor(); }
   });
@@ -337,15 +341,21 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
 function renderGainEditor() {
   if (!root) return;
   root.querySelector("[data-pid-edit-wheel]").textContent = selectedWheel.toUpperCase();
-  for (const key of ["kp", "ki", "kd"]) {
+  let invalidMessage = "";
+  for (const key of PID_GAIN_KEYS) {
     const input = root.querySelector(`[data-pid-gain="${key}"]`); if (!input) continue;
     input.disabled = gainPending || remotePending || Boolean(gainProblem);
     if (!gainDirty) input.value = numeric(latestFrame?.readings[selectedWheel]?.[key]) ? String(latestFrame.readings[selectedWheel][key]) : "";
+    const checked = validatePidGain(input.value, key);
+    input.setAttribute("aria-invalid", String(!checked.valid && gainDirty));
+    input.setCustomValidity?.(checked.valid ? "" : checked.message);
+    input.title = checked.valid ? `Rango permitido: ${REMOTE_GAIN_MIN} a ${REMOTE_GAIN_MAX}.` : checked.message;
+    if (!checked.valid && !invalidMessage) invalidMessage = checked.message;
   }
   const apply = root.querySelector("[data-pid-apply]");
-  apply.disabled = gainPending || remotePending || Boolean(gainProblem) || !gainAction || !latestFrame;
-  apply.title = gainProblem || "Se confirmará con ACK y ganancias devueltas por telemetría.";
-  root.querySelector("[data-pid-gain-status]").textContent = gainProblem || gainNotice;
+  apply.disabled = gainPending || remotePending || Boolean(gainProblem) || Boolean(invalidMessage) || !gainAction || !latestFrame;
+  apply.title = gainProblem || invalidMessage || "Se confirmará con ACK y ganancias devueltas por telemetría.";
+  root.querySelector("[data-pid-gain-status]").textContent = gainDirty && invalidMessage ? invalidMessage : gainProblem || gainNotice;
 }
 
 export function updatePidView(frame, now = performance.now()) {

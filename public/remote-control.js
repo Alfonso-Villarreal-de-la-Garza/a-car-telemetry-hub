@@ -1,6 +1,29 @@
 export const REMOTE_OP = Object.freeze({ PID: 1, START: 2, STOP: 3, HEARTBEAT: 4, IMU_CALIBRATE: 5, NAV_ZERO: 6 });
 export const REMOTE_MAX_AGE_MS = 600;
+export const REMOTE_GAIN_MIN = 0;
 export const REMOTE_GAIN_MAX = 10;
+export const PID_GAIN_KEYS = Object.freeze(["kp", "ki", "kd"]);
+export function validatePidGain(value, key = "Ganancia") {
+  const label = key.toUpperCase();
+  if ((typeof value !== "number" && typeof value !== "string") ||
+      (typeof value === "string" && value.trim() === ""))
+    return { valid: false, message: `${label}: escribe un valor entre ${REMOTE_GAIN_MIN} y ${REMOTE_GAIN_MAX}.` };
+  const number = typeof value === "number" ? value : Number(value.trim());
+  if (!Number.isFinite(number) || number < REMOTE_GAIN_MIN || number > REMOTE_GAIN_MAX)
+    return { valid: false, message: `${label}: el límite permitido es de ${REMOTE_GAIN_MIN} a ${REMOTE_GAIN_MAX}.` };
+  if (number > 0 && Math.fround(number) === 0)
+    return { valid: false, message: `${label}: valor demasiado pequeño para el STM32; escribe 0 para desactivar esta acción.` };
+  return { valid: true, value: number === 0 ? 0 : number, message: "" };
+}
+export function validatePidGains(values) {
+  const gains = {};
+  for (const key of PID_GAIN_KEYS) {
+    const result = validatePidGain(values?.[key], key);
+    if (!result.valid) return { ...result, key };
+    gains[key] = result.value;
+  }
+  return { valid: true, gains, message: "" };
+}
 const uint32 = value => Number.isInteger(value) && !Object.is(value, -0) && value >= 0 && value <= 0xffffffff;
 const newer = (value, previous) => value !== previous && ((value - previous) >>> 0) < 0x80000000;
 const wheelNames = ["lf", "rf", "lb", "rb"];
@@ -23,9 +46,10 @@ export function decodeRemoteWire(line, prefix, fields, limit = 256) {
   return numbers.every(Number.isSafeInteger) ? numbers : null;
 }
 export function float32Bits(value) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > REMOTE_GAIN_MAX) throw new RangeError("Ganancias provisionales: usa valores entre 0 y 10.");
+  const checked = validatePidGain(value);
+  if (typeof value !== "number" || !checked.valid) throw new RangeError(checked.message || "Ganancia no válida.");
   const data = new DataView(new ArrayBuffer(4));
-  data.setFloat32(0, value, true);
+  data.setFloat32(0, checked.value, true);
   return data.getUint32(0, true);
 }
 export function bitsFloat32(value) {

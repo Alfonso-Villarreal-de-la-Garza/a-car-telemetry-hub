@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bitsFloat32, crc16Ccitt, encodeRemoteCommand, float32Bits, parseRemoteAck, RemoteCommandClient, REMOTE_OP, remoteContextProblem, remoteWire } from "../public/remote-control.js";
+import { bitsFloat32, crc16Ccitt, encodeRemoteCommand, float32Bits, parseRemoteAck, RemoteCommandClient, REMOTE_OP, remoteContextProblem, remoteWire, validatePidGain, validatePidGains } from "../public/remote-control.js";
 import { AutonomyRun, parseAutonomyFrame } from "../public/autonomy-ui.js";
 
 const wheels = ["lf", "rf", "lb", "rb"];
@@ -53,6 +53,28 @@ test("remote command gates require real fresh source and current disarmed stands
   assert.equal(h.writes.length, 0);
   h.advance(5000); await h.client.request(REMOTE_OP.STOP, {}, { track: false });
   assert.match(h.writes[0], /,3,0,0,0,0\*/);
+});
+
+test("PID gain limits include zero and ten, preserve small decimal gains and canonicalize negative zero", () => {
+  assert.deepEqual(validatePidGains({kp:"0",ki:"10",kd:"1e-8"}).gains,{kp:0,ki:10,kd:1e-8});
+  assert.equal(float32Bits(-0),0);
+  assert.equal(validatePidGain(-0).value,0);
+  assert.equal(validatePidGain(0).valid,true); assert.equal(validatePidGain(10).valid,true);
+});
+
+test("PID gain limits reject empty, nonfinite, out-of-range and unrepresentable values with a field-specific error", () => {
+  for(const key of ["kp","ki","kd"]) for(const bad of [""," ",null,undefined,NaN,Infinity,-Infinity,-.0001,10.000001,"1e309",1e-50]) {
+    const result=validatePidGains({kp:.001,ki:.02,kd:.0001,[key]:bad});
+    assert.equal(result.valid,false,`${key}: ${String(bad)}`); assert.equal(result.key,key); assert.match(result.message,new RegExp(key,"i"));
+  }
+});
+
+test("invalid PID gains never produce a C1 write even when the remote session is ready", async () => {
+  const h=harness();
+  for(const key of ["kp","ki","kd"]) for(const bad of [NaN,Infinity,-1,10.01,1e-50]) {
+    await assert.rejects(h.client.request(REMOTE_OP.PID,{gains:{kp:.001,ki:0,kd:0,[key]:bad}}));
+    assert.equal(h.writes.length,0); assert.equal(h.client.pending.size,0);
+  }
 });
 
 test("gain application waits for matching accepted A1 and later actual readback, preserving Ki and Kd", async () => {
