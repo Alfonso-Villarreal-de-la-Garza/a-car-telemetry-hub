@@ -1,4 +1,5 @@
-// Presentation-only camera geometry. These functions never alter map or pose data.
+// Presentation-only camera geometry. Canonical +X is forward, +Y is left.
+// Display forward/0 degrees upward and left to the left; map/pose data is unchanged.
 export const MIN_MAP_RADIUS = .25;
 export const MAX_MAP_RADIUS = 25;
 const MAX_CENTER = 100;
@@ -36,15 +37,15 @@ function geometry(size, radius) {
 export function mapScreenToView(pixel, viewport, size) {
   validPoint(pixel);
   const view = clampMapViewport(viewport), plot = geometry(size, view.radius);
-  return { x: view.x + (pixel.x - plot.centerX) / plot.scale,
-    y: view.y - (pixel.y - plot.centerY) / plot.scale };
+  return { x: view.x - (pixel.y - plot.centerY) / plot.scale,
+    y: view.y - (pixel.x - plot.centerX) / plot.scale };
 }
 
 export function mapViewToScreen(point, viewport, size) {
   validPoint(point);
   const view = clampMapViewport(viewport), plot = geometry(size, view.radius);
-  return { x: plot.centerX + (point.x - view.x) * plot.scale,
-    y: plot.centerY - (point.y - view.y) * plot.scale };
+  return { x: plot.centerX - (point.y - view.y) * plot.scale,
+    y: plot.centerY - (point.x - view.x) * plot.scale };
 }
 
 export function zoomMapViewport(viewport, factor, pixel, size) {
@@ -55,15 +56,15 @@ export function zoomMapViewport(viewport, factor, pixel, size) {
   // Repeated wheel events at either limit must not pan the camera.
   if (radius === view.radius) return { ...view };
   const plot = geometry(size, radius);
-  return clampMapViewport({ x: anchor.x - (pixel.x - plot.centerX) / plot.scale,
-    y: anchor.y + (pixel.y - plot.centerY) / plot.scale, radius });
+  return clampMapViewport({ x: anchor.x + (pixel.y - plot.centerY) / plot.scale,
+    y: anchor.y + (pixel.x - plot.centerX) / plot.scale, radius });
 }
 
 export function panMapViewport(viewport, deltaPx, size) {
   validPoint(deltaPx);
   const view = clampMapViewport(viewport), plot = geometry(size, view.radius);
-  return clampMapViewport({ x: view.x - deltaPx.x / plot.scale,
-    y: view.y + deltaPx.y / plot.scale, radius: view.radius });
+  return clampMapViewport({ x: view.x + deltaPx.y / plot.scale,
+    y: view.y + deltaPx.x / plot.scale, radius: view.radius });
 }
 
 export function fitMapViewport(points, size, { padding = 1.15, minRadius = MIN_MAP_RADIUS, maxRadius = MAX_MAP_RADIUS } = {}) {

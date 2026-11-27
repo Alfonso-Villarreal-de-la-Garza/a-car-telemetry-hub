@@ -39,6 +39,33 @@ test("zoom keeps the world point under an off-centre cursor fixed", () => {
   assert.deepEqual(original, { x: -3, y: 1, radius: 8 });
 });
 
+test("forward/zero points up and positive left points left without changing canonical coordinates", () => {
+  const viewport = { x: 2, y: -3, radius: 2 }, centre = mapViewToScreen(viewport, viewport, size);
+  const forward = mapViewToScreen({ x: 3, y: -3 }, viewport, size);
+  const left = mapViewToScreen({ x: 2, y: -2 }, viewport, size);
+  const right = mapViewToScreen({ x: 2, y: -4 }, viewport, size);
+  near(forward.x, centre.x); assert(forward.y < centre.y);
+  near(left.y, centre.y); assert(left.x < centre.x);
+  near(right.y, centre.y); assert(right.x > centre.x);
+  near(centre.y - forward.y, centre.x - left.x, "equal metric scale on both rotated axes");
+  assert.deepEqual(viewport, { x: 2, y: -3, radius: 2 });
+});
+
+test("LiDAR clockwise cardinal directions render 0 up, 90 right, 180 down and 270 left", () => {
+  const viewport = { x: 0, y: 0, radius: 2 }, centre = mapViewToScreen(viewport, viewport, size);
+  const pixelsPerMetre = mapPlotGeometry(size.width, size.height).size / (2 * viewport.radius);
+  for (const [angle, point, direction] of [
+    [0, { x: 1, y: 0 }, { x: 0, y: -1 }],
+    [90, { x: 0, y: -1 }, { x: 1, y: 0 }],
+    [180, { x: -1, y: 0 }, { x: 0, y: 1 }],
+    [270, { x: 0, y: 1 }, { x: -1, y: 0 }],
+  ]) {
+    const pixel = mapViewToScreen(point, viewport, size);
+    near(pixel.x - centre.x, direction.x * pixelsPerMetre, `${angle}° horizontal`);
+    near(pixel.y - centre.y, direction.y * pixelsPerMetre, `${angle}° vertical`);
+  }
+});
+
 test("button-centred zoom leaves camera centre unchanged and limit events never drift", () => {
   const centre = { x: size.width / 2, y: size.height / 2 };
   assert.deepEqual(zoomMapViewport({ x: 2, y: 3, radius: 4 }, 2, centre, size), { x: 2, y: 3, radius: 2 });
@@ -50,12 +77,14 @@ test("button-centred zoom leaves camera centre unchanged and limit events never 
   }
 });
 
-test("drag makes map content follow pointer motion with Y-up coordinates", () => {
+test("drag makes map content follow pointer motion with forward-up coordinates", () => {
   const viewport = { x: 2, y: -3, radius: 4 }, point = { x: 1.2, y: 2.4 }, delta = { x: 95, y: -53 };
   const before = mapViewToScreen(point, viewport, size);
   const after = mapViewToScreen(point, panMapViewport(viewport, delta, size), size);
   near(after.x - before.x, delta.x); near(after.y - before.y, delta.y);
   assert.deepEqual(viewport, { x: 2, y: -3, radius: 4 });
+  const positiveDrag = panMapViewport(viewport, { x: 100, y: 50 }, size);
+  assert(positiveDrag.x > viewport.x && positiveDrag.y > viewport.y);
 });
 
 test("fit includes every supplied observed point and ignores invalid observations", () => {

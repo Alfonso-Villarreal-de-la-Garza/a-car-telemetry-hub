@@ -111,17 +111,64 @@ desde la GUI. La etiqueta del respaldo funcional anterior permanece intacta.
 
 ## Verificación de software
 
+### Desplazamiento calculado por LiDAR
+
+El mapa muestra dos fuentes distintas: **Ruedas X/Y** viene de la pose P1
+del STM32; **LiDAR ΔX/ΔY** se obtiene registrando escaneos crudos contra un
+primer escaneo fijo. El segundo cálculo no usa encoders ni IMU. Su origen es
+el sensor en esa referencia: X positivo hacia delante y Y positivo hacia la
+izquierda. En pantalla, 0° apunta arriba; 90° a la derecha.
+
+El primer escaneo adecuado establece la referencia inicial. **Nueva referencia**
+fija de nuevo el cero con un escaneo reciente y geometría suficiente. La
+estimación separa traslación y giro; rechaza poca coincidencia, paredes o
+pasillos no observables, pasos excesivos y datos vencidos. Tras perder el
+seguimiento o cambiar de fuente/arranque se necesita una referencia nueva.
+La última estimación se conserva hasta cinco segundos, marcada como antigua;
+después muestra guiones. El residuo y el porcentaje de coincidencia describen
+el ajuste, no la precisión absoluta del sensor.
+
+La referencia cruda vive en la sesión del navegador y es distinta del JSON
+del mapa de ocupación. La cruz morada se dibuja en el mapa solo si, al fijar
+esa referencia, existían una alineación confirmada y una pose P1 reciente.
+La pose P1 sirve una sola vez para registrar ese origen; las actualizaciones
+posteriores de ruedas no alimentan el cálculo LiDAR. Sin ese registro solo
+se muestran los desplazamientos relativos del sensor.
+
+Para crear un mapa, el botón superior siempre permite abrir la configuración.
+El botón final explica y mantiene los requisitos: nombre, montaje confirmado,
+posición válida y nube recientes. Fijar una referencia LiDAR no sustituye esos
+requisitos del mapa de ocupación.
+
+La validación automática incluye 12 pruebas del estimador, cinco de su
+integración en la vista, 199 pruebas Node en total y 30 comprobaciones de
+navegador. La repetición de 250 nubes reales tomadas en reposo produjo 247
+estimaciones aceptadas y dos rechazadas, además de la referencia inicial;
+la desviación máxima respecto al cero inicial fue de aproximadamente 11 mm
+en X y 9 mm en Y.
+Esto comprueba repetibilidad de ese registro, no precisión de movimiento.
+El equipo confirmó una prueba manual medida de 20 cm con indicación LiDAR de
+20 cm. Solo se considera el ensayo con distancia externa medida. Faltan
+repeticiones y validación de Y.
+
+Objetos que viajen con el sensor, poca superficie fija visible y la reducción
+del flujo a sectores de 2° pueden sesgar el registro. Es estimación local
+provisional: no SLAM, localización global ni entrada del controlador del STM32.
+
+### Comprobaciones del panel
+
 `npm test` y `npm run check` se ejecutan desde `telemetry_hub`. El ensayo del
 navegador `node tools/check_lidar_mapping_headless.cjs`, desde la raíz, usa un
 puerto simulado en una instancia aislada de Chrome, sin conexión física al
 carrito. El resultado y las capturas quedan en
 `build/lidar-mapping-qa/`.
 
-La revisión con zoom pasó 180 pruebas Node (incluidas 17 del motor de mapas y 7 de la cámara), 28
-comprobaciones del flujo en navegador y 33 de regresión del editor de rutas.
+La revisión actual pasó 199 pruebas Node (incluidas 17 del motor de mapas,
+9 de la cámara y 12 del desplazamiento LiDAR), 30 comprobaciones del flujo
+en navegador; las 33 regresiones del editor de rutas pertenecen a la revisión anterior.
 Se comprobó ausencia de scroll y controles recortados a 1280 × 720 y
 1440 × 900. El lienzo del mapa mide aproximadamente 943 × 401 y 1070 × 581
 píxeles, respectivamente. La evidencia automática usa datos simulados; el primer
 mapa físico provisional se guarda por separado en el equipo del usuario.
 La versión está disponible en localhost;
-el dominio y los microcontroladores conservan sus versiones previamente cargadas.
+el dominio y la GUI embebida del ESP32 conservan sus versiones previamente cargadas.

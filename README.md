@@ -21,6 +21,13 @@ El mapa admite zoom con rueda y botones +/−, arrastre y Ajustar para ver toda 
 referencia. Origen centra la cámara sin poner en cero la posición ni modificar
 los datos guardados.
 
+El frente y 0° del LiDAR apuntan hacia arriba. La fila **LiDAR ΔX/ΔY** estima
+el desplazamiento comparando escaneos con una referencia cruda fija, de forma
+independiente de las ruedas; **Nueva referencia** fija su cero. Los valores de
+**Ruedas X/Y** siguen separados. La cruz morada requiere un registro inicial
+confirmado al mapa. Las lecturas antiguas se conservan cinco segundos con su
+estado y luego desaparecen; el ajuste sigue siendo provisional.
+
 Odometría presenta el carrito completo, su posición X/Y de la pose P1 del
 STM32, giro relativo de la IMU, velocidad estimada y estado de control.
 Navegación reúne las cuatro ruedas, ultrasónico y giro relativo de la IMU.
