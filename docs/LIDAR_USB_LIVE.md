@@ -5,11 +5,19 @@ La ampliación de banco muestra el escaneo del RPLIDAR C1 en el panel
 ni controles del vehículo. Es una ampliación posterior al respaldo
 `backup-functional-2026-11-25`; aquella etiqueta permanece intacta.
 
-Al pausar la sesión, el usuario necesitó desconectar antes de seleccionar
-COM8 en Chrome. El escaneo físico, las 34 nubes USB reales y la reproducción
-en navegador pasaron; la observación en vivo con el puerto real sigue
-pendiente. El último comando físico fue STOP, confirmado con silencio;
-el STM32 quedó en diagnóstico, con los motores bloqueados.
+La observación física posterior en Chrome/COM8 quedó comprobada: la primera
+muestra mostró 154 puntos y otra posterior 161, con secuencia creciente,
+radio de 4 m y lectura reciente. La sesión terminó automáticamente a los
+60 segundos y la nube desapareció tras su retención de cinco segundos.
+El STM32 sigue en diagnóstico, con los motores bloqueados; el escaneo está
+detenido y puede repetirse con Escanear 60 s.
+
+El primer intento había terminado por overrun UART; la recepción del STM32
+se corrigió a drenaje FIFO por lotes y pasó además una captura de 30 s con
+128 nubes completas y cero errores. El protocolo L1 y la GUI no cambiaron.
+Durante el ensayo se reportó una falla de lectura IMU; queda pendiente de
+diagnóstico antes de combinar ambos sensores. La evidencia real se conserva
+en `Tests/evidence/lidar_gui_20261126/` del repositorio de firmware.
 
 ## Conexión y uso
 
