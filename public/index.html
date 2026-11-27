@@ -239,6 +239,47 @@
       .lidar-stack { grid-template-rows: minmax(0, 1.55fr) minmax(0, 1fr); }
     }
     @media (max-width: 849px) { .waypoint-map .lidar-view { min-height: 24rem; } }
+    .map-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
+    .map-panel-tabs { display: flex; gap: .2rem; }
+    .map-panel-tabs button { padding: .24rem .4rem; font-size: .7rem; }
+    .map-panel-tabs [aria-selected="true"] { color: var(--accent); background: #e6f5ef; border-color: #86bdad; }
+    #lidar-map-view > [role="tabpanel"] { width: 100%; min-width: 0; min-height: 0; }
+    .mapping-panel { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; gap: .25rem; padding: .35rem; }
+    .mapping-tools, .mapping-position, .mapping-legend { display: flex; align-items: center; flex-wrap: wrap; gap: .2rem .35rem; min-width: 0; }
+    .mapping-panel button, .mapping-panel select { font: inherit; font-size: .69rem; min-height: 1.65rem; padding: .2rem .36rem; border: 1px solid var(--border); border-radius: .35rem; background: #fff; color: inherit; white-space: nowrap; }
+    .mapping-panel button[aria-pressed="true"] { color: #075d49; border-color: #65a28e; background: #e6f5ef; }
+    .mapping-tools label { display: inline-flex; align-items: center; gap: .2rem; font-size: .68rem; color: var(--muted); }
+    .mapping-position { font-size: .67rem; color: var(--muted); }
+    .mapping-position strong { color: var(--accent); font-size: 1rem; font-variant-numeric: tabular-nums; }
+    .mapping-position .map-origin-label { margin-right: auto; }
+    .mapping-stage { position: relative; min-height: 3rem; overflow: hidden; border: 1px solid var(--border); border-radius: .35rem; background: #fff; }
+    .mapping-stage canvas { display: block; width: 100%; height: 100%; }
+    .mapping-legend { gap: .15rem .55rem; font-size: .62rem; color: var(--muted); line-height: 1.2; }
+    .mapping-legend span { white-space: nowrap; }
+    .mapping-legend i { display: inline-block; width: .42rem; height: .42rem; margin-right: .2rem; vertical-align: .02rem; }
+    .mapping-summary { display: flex; flex-wrap: wrap; gap: .1rem .6rem; font-size: .65rem; color: var(--muted); line-height: 1.25; }
+    .mapping-summary p { width: 100%; margin: 0; }
+    #map-status[data-state="error"] { color: #a22222; }
+    #map-state { font-weight: 650; color: var(--accent); }
+    #map-x[data-state="stale"], #map-y[data-state="stale"] { color: #815412; }
+    .mapping-dialog { width: min(440px, calc(100% - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; padding: 1rem; border: 1px solid var(--border); border-radius: .7rem; color: inherit; background: #fff; }
+    .mapping-dialog::backdrop { background: #17283d66; }
+    .mapping-dialog h2 { margin-bottom: .6rem; }
+    .mapping-dialog p { font-size: .8rem; line-height: 1.4; }
+    .mapping-dialog label { display: grid; gap: .2rem; font-size: .78rem; margin: .55rem 0; }
+    .mapping-dialog input { font: inherit; font-size: .8rem; padding: .4rem; min-width: 0; border: 1px solid var(--border); border-radius: .35rem; }
+    .mapping-dialog .mount-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+    .mapping-dialog .mount-confirm { display: flex; align-items: start; gap: .45rem; }
+    .mapping-dialog .mount-confirm input { margin-top: .15rem; }
+    .mapping-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; margin-top: .8rem; }
+    .mapping-dialog .primary { color: #fff; border-color: var(--accent); background: var(--accent); }
+    @media (min-width: 850px) and (max-height: 740px) {
+      .mapping-panel { gap: .16rem; padding: .25rem; }
+      .mapping-panel button, .mapping-panel select { font-size: .65rem; min-height: 1.45rem; padding: .16rem .28rem; }
+      .mapping-position strong { font-size: .9rem; }
+      .mapping-legend { font-size: .59rem; }
+      .mapping-summary { font-size: .62rem; }
+    }
   </style>
   <style>
     [hidden] { display: none !important; }
@@ -520,9 +561,16 @@
 
       <section class="lidar-stack" aria-label="Vistas del LiDAR">
         <article class="lidar waypoint-map" aria-labelledby="lidar-map-title">
-          <h2 id="lidar-map-title">Mapa y waypoints</h2>
+          <div class="map-panel-heading">
+            <h2 id="lidar-map-title">Mapa y rutas</h2>
+            <nav class="map-panel-tabs" role="tablist" aria-label="Vista del mapa">
+              <button id="map-view-tab" type="button" role="tab" aria-selected="true" aria-controls="mapping-panel">Mapa LiDAR</button>
+              <button id="waypoint-view-tab" type="button" role="tab" aria-selected="false" aria-controls="waypoint-editor">Waypoints</button>
+            </nav>
+          </div>
           <div class="lidar-view" id="lidar-map-view">
-            <div id="waypoint-editor" aria-label="Editor de rutas en metros"></div>
+            <div id="mapping-panel" role="tabpanel" aria-labelledby="map-view-tab"></div>
+            <div id="waypoint-editor" role="tabpanel" aria-labelledby="waypoint-view-tab" aria-label="Editor de rutas en metros" hidden></div>
           </div>
         </article>
         <article class="lidar" aria-labelledby="lidar-live-title">

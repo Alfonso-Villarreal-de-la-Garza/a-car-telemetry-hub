@@ -57,6 +57,14 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
   const dependencies = {
     ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView, directWifiUrl, wirelessManualCaption, parseWirelessSnapshot,
     mountLidarView() { return { render(view, range) { captures.lidar = { view, range }; } }; },
+    mountMappingView() { return {
+      render(now) { captures.mappingRenderedAt = now; },
+      disconnect() { captures.mappingDisconnects = (captures.mappingDisconnects || 0) + 1; },
+      pauseScanInput() { captures.mappingScanPauses = (captures.mappingScanPauses || 0) + 1; },
+      resetView() { captures.mappingResets = (captures.mappingResets || 0) + 1; },
+      setPose(pose, now, options) { captures.mappingPose = { pose, now, options }; },
+      acceptScan(scan, now, options) { (captures.mappingScans ||= []).push({ scan, now, options }); },
+    }; },
     mountPidView() {}, updatePidView(frame) { captures.pid = frame; },
     clearPidView() { captures.pid = null; captures.pidClears++; },
     mountWaypointEditor() {
@@ -178,13 +186,40 @@ test("actual app publishes complete L1 scans separately from P1 and clears them 
   };
   h.api.consume(make(0)); h.api.consume(make(1));
   assert.equal(h.captures.lidar.view.scan, null);
+  assert.equal(h.captures.mappingScans, undefined);
   h.api.consume(make(2)); assert.equal(h.captures.lidar.view.scan.distances.length, 180);
+  assert.equal(h.captures.mappingScans.length, 1);
+  assert.equal(h.captures.mappingScans[0].options.source, "usb");
   assert.match(h.get("lidar-live-status").textContent, /180\/180 sectores/);
   assert.equal(h.captures.navigation.length, 1); // initial source reset only
   h.advanceTo(4999); h.api.renderLidar(); assert.ok(h.captures.lidar.view.scan);
   h.api.consume(make(0)); h.advanceTo(5000); h.api.renderLidar();
   assert.equal(h.captures.lidar.view.scan, null);
+  assert.equal(h.captures.mappingScans.length, 1, "held/replayed scans never become new mapping input");
   h.api.setMode("idle"); assert.equal(h.captures.lidar.view.scan, null);
+});
+
+test("mapping receives source-aged P1 poses without reviving duplicate freshness", () => {
+  const navigation = new NavigationRecorder(), h = harness({ navigation });
+  h.api.setMode("serial");
+  const wire = readFileSync(new URL("./fixtures/navigation_wire.txt", import.meta.url), "utf8").split(/\r?\n/)[0];
+  h.clock.now = 100; h.api.consume(wire);
+  assert.equal(h.captures.mappingPose.options.ageMs, 0);
+  assert.equal(h.captures.mappingPose.options.source, "usb");
+  h.clock.now = 350; h.api.consume(wire);
+  assert.equal(h.captures.mappingPose.options.ageMs, 250);
+  h.clock.now = 700; h.api.consume(wire);
+  assert.equal(h.captures.mappingPose.options.ageMs, 600);
+  h.clock.now = 5100; h.api.consume(wire);
+  assert.equal(h.captures.mappingPose.pose, null);
+});
+
+test("normal firmware identity pauses mapping scans without resetting the X/Y connection origin", () => {
+  const h = harness(); h.api.setMode("serial");
+  const disconnects = h.captures.mappingDisconnects;
+  for (const time of [1000, 2000]) h.api.consume(`identity t=${time} profile=4DRV8874_MANUAL_IMU target=manual-imu motor_mask=15 encoder_mask=15 output_enabled=1 driver_fault_mask=15 git_revision=abc git_dirty=0 source_sha256=${"a".repeat(64)}`);
+  assert.equal(h.captures.mappingScanPauses, 2);
+  assert.equal(h.captures.mappingDisconnects, disconnects, "normal identity must not establish a new position origin");
 });
 
 test("three top tabs select one pane and preserve the local Reset action", () => {

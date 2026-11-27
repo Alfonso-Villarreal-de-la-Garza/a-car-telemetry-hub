@@ -6,9 +6,11 @@ import { createViewReference, mountWaypointEditor, PRESENTATION_MAX_AGE_MS, pres
 import { ImuTracker } from "./imu.js";
 import { ESP_NOW_SERIAL_LINE_BYTES, parseEspNowEnvelope, startEspNowTelemetry } from "./espnow.js";
 import { LidarTracker, LidarCommandGate, mountLidarView } from "./lidar.js";
+import { mountMappingView } from "./mapping-ui.js";
 
 mountPidView(document.getElementById("pid-view"));
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
+const mappingView = mountMappingView(document.getElementById("mapping-panel"));
 function showView() {
   const selected = location.hash === "#pid" ? "pid" : ["#navigation", "#sensors"].includes(location.hash) ? "navigation" : "odometry";
   for (const view of ["odometry", "navigation", "pid"]) {
@@ -101,10 +103,20 @@ function renderLidar() {
   byId("lidar-live-status").textContent = view.scan
     ? `${view.scan.distances.filter(value => value > 0).length}/180 sectores · ${view.scan.distances.filter(value => value > range * 4000).length} fuera de radio · secuencia ${view.scan.seq} · recepción ${view.ageMs < 1000 ? "<1" : Math.floor(view.ageMs / 1000)} s · marco LiDAR`
     : "Marco del sensor · montaje angular sin calibrar · sin puntos recientes";
+  mappingView.render(now);
 }
 
 function clearLidar() {
-  lidar.disconnect(); lidarGate.disconnect(); lidarCommandMessage = ""; renderLidar();
+  lidar.disconnect(); lidarGate.disconnect(); mappingView.disconnect(); lidarCommandMessage = ""; renderLidar();
+}
+
+// The map receives the original source-aged P1 sample, never a refreshed copy
+// of a held display value. Its own 500 ms gate governs integration/comparison.
+function updateMappingPose(now = performance.now()) {
+  const sample = waypointEditor.getDisplayedReferenceSample?.(now);
+  mappingView.setPose(sample?.pose ?? null, now, {
+    ageMs: sample?.ageMs ?? 0, source: sample?.source ?? telemetrySource() ?? "usb",
+  });
 }
 
 async function sendLidarCommand(operation) {
@@ -526,6 +538,7 @@ function zeroReferences() {
     imu_origin_seq: heading.record.origin_seq, imu_source: heading.source, signature: wheelSignature(control),
     counts: Object.fromEntries(channels.map(channel => [channel, wheel.frame.readings[channel].counts])) };
   map.render?.();
+  mappingView.resetView();
   renderWheelPositions(); renderCurrentSensors();
   setStatus("Referencias locales en cero · RPM y rutas conservan sus datos originales", "live");
   return true;
@@ -602,11 +615,15 @@ function consumeControl(frame) {
 
 function consume(line) {
   if (line.startsWith("identity ") && mode === "serial" && !serialBridgeActive) {
-    if (!lidarGate.acceptIdentity(line, performance.now())) { lidar.disconnect(); lidarCommandMessage = ""; }
+    if (!lidarGate.acceptIdentity(line, performance.now())) { lidar.disconnect(); mappingView.pauseScanInput(); lidarCommandMessage = ""; }
     renderLidar(); return;
   }
   if (line.startsWith("@L1,")) {
-    if (mode === "serial" && !serialBridgeActive) { lidar.accept(line, performance.now()); renderLidar(); }
+    if (mode === "serial" && !serialBridgeActive) {
+      const now = performance.now(), result = lidar.accept(line, now);
+      if (result.kind === "scan") mappingView.acceptScan(result.scan, now, { ageMs: now - lidar.receivedAt, source: "usb" });
+      renderLidar();
+    }
     return;
   }
   if (line.startsWith("lidar event=") && mode === "serial" && !serialBridgeActive) {
@@ -624,6 +641,7 @@ function consume(line) {
   }
   if (line.startsWith("@P1,")) {
     waypointEditor.acceptPose(line);
+    updateMappingPose();
     associateWheelEpoch();
     checkReferenceEpoch(); updateZeroReferenceButton();
     renderOdometry();
@@ -716,6 +734,7 @@ function snapshotCallbacks(source) {
   return {
     onSnapshot(snapshot, reset, timing = {}) {
       if (reset) {
+        mappingView.disconnect();
         resetLocalReferences(); lastWheelSnapshot = null;
         clearReadings(); clearSensors();
       }
@@ -733,6 +752,7 @@ function snapshotCallbacks(source) {
     onDiagnostic(record, boot, deliveryAgeMs = 0) { consumeDiagnostic(record, source, boot, deliveryAgeMs); },
     onNavigation(value, deliveryAgeMs) {
       waypointEditor.acceptNavigation(value, { source, deliveryAgeMs });
+      updateMappingPose();
       associateWheelEpoch();
       checkReferenceEpoch(); updateZeroReferenceButton();
       renderOdometry();
@@ -753,6 +773,7 @@ function snapshotCallbacks(source) {
       diagnosticTransport = value; renderDiagnostics();
     },
     onReset() {
+      mappingView.disconnect();
       resetLocalReferences(); lastWheelSnapshot = null; clearReadings(); clearSensors();
       waypointEditor.clearPosePresentation?.(); renderOdometry();
       consumeImu(null, 0, true, source);

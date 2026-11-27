@@ -10,6 +10,12 @@ La ampliación de banco posterior incorpora
 sesenta segundos en el perfil que bloquea los motores. La etiqueta del
 respaldo anterior permanece intacta.
 
+Navegación incorpora ahora [mapas LiDAR y comparación en vivo](docs/MAPAS_LIDAR.md):
+Crear, Finalizar, Guardar/Cargar JSON y Comparar, junto con posición X/Y relativa
+al inicio o a Reset X/Y. El editor de Waypoints continúa en su propia pestaña.
+La referencia se mantiene fija durante la comparación y el cero de vista no
+modifica sus coordenadas guardadas.
+
 Odometría presenta el carrito completo, su posición X/Y de la pose P1 del
 STM32, giro relativo de la IMU, velocidad estimada y estado de control.
 Navegación reúne las
