@@ -17,6 +17,10 @@ La referencia se mantiene fija durante la comparación y el cero de vista no
 modifica sus coordenadas guardadas. El mapa tiene una vista grande propia;
 los encoders y la IMU siguen en Navegación.
 
+El mapa admite zoom con rueda y botones +/−, arrastre y Ajustar para ver toda la
+referencia. Origen centra la cámara sin poner en cero la posición ni modificar
+los datos guardados.
+
 Odometría presenta el carrito completo, su posición X/Y de la pose P1 del
 STM32, giro relativo de la IMU, velocidad estimada y estado de control.
 Navegación reúne las cuatro ruedas, ultrasónico y giro relativo de la IMU.

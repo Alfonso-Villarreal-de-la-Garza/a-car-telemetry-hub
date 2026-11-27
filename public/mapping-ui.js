@@ -1,4 +1,5 @@
-import { LiveLidarMap, parseLidarMap, serializeLidarMap, MAP_MAX_FILE_BYTES } from "./lidar-map.js";
+import { LiveLidarMap, parseLidarMap, serializeLidarMap, MAP_MAX_FILE_BYTES, lidarMapPointToView } from "./lidar-map.js";
+import { MIN_MAP_RADIUS, MAX_MAP_RADIUS, mapPlotGeometry, zoomMapViewport, panMapViewport, fitMapViewport } from "./map-viewport.js";
 
 const LOCAL_MAP_KEY = "acar.lidar-map.last.v1";
 const normalizeDegrees = angle => ((angle + 180) % 360 + 360) % 360 - 180;
@@ -17,6 +18,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   let statusMessage = "Conecta USB y pulsa Escanear 60 s; después crea una referencia.";
   let statusError = false, messageUntil = 0, destroyed = false, importToken = 0;
   let width = 600, height = 180, rasterKey = null;
+  let viewport = { x: 0, y: 0, radius: 2 }, panGesture = null;
   const raster = doc.createElement("canvas"), rasterContext = raster.getContext("2d");
   const number = new Intl.NumberFormat("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const percent = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 1 });
@@ -28,7 +30,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     return node;
   };
   const get = id => nodes.get(id);
-  const listen = (node, type, callback) => { node.addEventListener(type, callback); listeners.push(() => node.removeEventListener(type, callback)); };
+  const listen = (node, type, callback, options) => { node.addEventListener(type, callback, options); listeners.push(() => node.removeEventListener(type, callback, options)); };
   const button = (id, text, title) => make("button", id, text, { type: "button", ...(title ? { title } : {}) });
   const tools = make("div", null, undefined, { class: "mapping-tools" });
   const create = button("map-create", "Crear mapa", "Acumular escaneos nuevos como referencia");
@@ -40,6 +42,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   const rangeLabel = make("label", null, "Radio ", { for: "map-range" });
   const range = make("select", "map-range", undefined, { "aria-label": "Radio visible del mapa" });
   for (const metres of [1, 2, 4, 8, 12]) range.append(make("option", null, `${metres} m`, { value: metres }));
+  const customRange = make("option", null, "Zoom libre", { value: "custom", disabled: true }); range.append(customRange);
   range.value = "2"; rangeLabel.append(range);
   tools.append(create, finish, save, load, compare, rangeLabel);
 
@@ -54,8 +57,14 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   position.append(xLabel, yLabel, originLabel, reset, align, settings);
 
   const stage = make("div", null, undefined, { class: "mapping-stage" });
-  const canvas = make("canvas", "map-canvas", undefined, { role: "img", "aria-label": "Mapa de ocupación, posición del carrito y comparación LiDAR en metros" });
-  stage.append(canvas);
+  const canvas = make("canvas", "map-canvas", undefined, { role: "img", tabindex: "0", "aria-label": "Mapa de ocupación, posición del carrito y comparación LiDAR en metros", "aria-describedby": "map-gesture-hint" });
+  const zoomTools = make("div", null, undefined, { class: "mapping-zoom-tools", role: "group", "aria-label": "Zoom y posición de la vista del mapa" });
+  const zoomOut = button("map-zoom-out", "−", "Alejar mapa"), zoomIn = button("map-zoom-in", "+", "Acercar mapa");
+  zoomOut.setAttribute("aria-label", "Alejar mapa"); zoomIn.setAttribute("aria-label", "Acercar mapa");
+  const fit = button("map-fit", "Ajustar", "Mostrar todo el mapa observado"), center = button("map-center", "Origen", "Centrar la vista en cero sin cambiar X/Y ni la escala");
+  zoomTools.append(zoomOut, zoomIn, fit, center);
+  const gestureHint = make("span", "map-gesture-hint", "Rueda: zoom · arrastrar: mover · +/− y flechas", { class: "mapping-gesture-hint" });
+  stage.append(canvas, zoomTools, gestureHint);
   const context = canvas.getContext("2d");
   const legend = make("div", null, undefined, { class: "mapping-legend", "aria-label": "Leyenda del mapa" });
   for (const [label, color] of [["Ocupado", "#263d4a"], ["Libre", "#fff"], ["Desconocido", "#e8edf1"], ["Coincide", "#08735d"], ["Difiere", "#cd721b"], ["Sin referencia", "#98a6b0"]]) {
@@ -132,7 +141,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     for (const id of ["map-mount-x", "map-mount-y", "map-mount-yaw"]) if (!get(id).checkValidity() || get(id).value === "") throw new Error("Revisa los valores del montaje.");
     importToken++;
     model.create(rawPose, { name: name.value.trim(), mount: { x_m: Number(get("map-mount-x").value), y_m: Number(get("map-mount-y").value), yaw_deg_ccw: Number(get("map-mount-yaw").value), confirmed: true } }, now);
-    rasterKey = null; setupDialog.close();
+    rasterKey = null; cancelPan(); setupDialog.close();
     message("Creando referencia con escaneos nuevos. Pulsa Finalizar para congelarla.");
   }));
   listen(finish, "click", () => attempt(() => { importToken++; model.stop(); message("Referencia congelada. Guarda el mapa o activa Comparar con mediciones nuevas."); }));
@@ -147,7 +156,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   listen(alignClose, "click", () => alignDialog.close());
   listen(alignConfirm, "click", () => attempt(() => {
     if (!currentSnapshot().poseFresh) throw new Error("Espera una posición actual del carrito.");
-    importToken++; model.alignAtStart(rawPose, clock()); alignDialog.close();
+    importToken++; model.alignAtStart(rawPose, clock()); fitCurrentMap(); alignDialog.close();
     message("Inicio del mapa relacionado con la posición actual confirmada.");
   }));
   listen(save, "click", () => attempt(() => {
@@ -162,7 +171,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     message(localSaved ? "Mapa descargado y copia guardada en este navegador." : "Mapa descargado. No fue posible conservar una copia en este navegador.");
   }));
   function install(value) {
-    model.loadMap(value, currentSnapshot().poseFresh ? rawPose : null, clock()); importToken++; rasterKey = null; loadDialog.close();
+    model.loadMap(value, currentSnapshot().poseFresh ? rawPose : null, clock()); importToken++; rasterKey = null; fitCurrentMap(); loadDialog.close();
     const snap = currentSnapshot();
     message(snap.aligned ? "Mapa cargado con su origen compatible; activa Comparar." : "Mapa cargado. Coloca el carrito en su marca y confirma Ubicar inicio.");
   }
@@ -184,7 +193,74 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     } catch (error) { message(error.message || "El archivo no contiene un mapa válido.", true); }
     finally { file.value = ""; render(); }
   });
-  listen(range, "change", () => render());
+  listen(range, "change", () => {
+    if (range.value !== "custom") { cancelPan(); viewport = { ...viewport, radius: Number(range.value) }; }
+    render();
+  });
+
+  function cancelPan() {
+    const active = panGesture; panGesture = null; canvas.dataset.dragging = "false";
+    if (active && canvas.hasPointerCapture?.(active.id)) canvas.releasePointerCapture(active.id);
+  }
+  function zoom(factor, anchor = { x: width / 2, y: height / 2 }) {
+    viewport = zoomMapViewport(viewport, factor, anchor, { width, height }); render();
+  }
+  function fitCurrentMap() {
+    cancelPan();
+    const snap = currentSnapshot(), points = [], grid = snap.map?.grid;
+    if (grid) for (let index = 0; index < grid.data.length; index++) if (grid.data[index] !== -1) {
+      const point = { x: grid.origin_m[0] + (index % grid.width + .5) * grid.resolution_m,
+        y: grid.origin_m[1] + (Math.floor(index / grid.width) + .5) * grid.resolution_m };
+      points.push(lidarMapPointToView(point, snap.viewReference));
+    }
+    for (const point of snap.points) points.push(lidarMapPointToView(point, snap.viewReference));
+    if (snap.pose) points.push(lidarMapPointToView(snap.pose, snap.viewReference));
+    if (points.length) points.push({ x: 0, y: 0 });
+    viewport = fitMapViewport(points, { width, height });
+  }
+  listen(zoomIn, "click", () => zoom(1.5));
+  listen(zoomOut, "click", () => zoom(1 / 1.5));
+  listen(fit, "click", () => { fitCurrentMap(); render(); });
+  listen(center, "click", () => { cancelPan(); viewport = { ...viewport, x: 0, y: 0 }; render(); });
+  const canvasPoint = event => {
+    const bounds = canvas.getBoundingClientRect();
+    return { x: (event.clientX - bounds.left) * width / Math.max(1, bounds.width),
+      y: (event.clientY - bounds.top) * height / Math.max(1, bounds.height) };
+  };
+  listen(canvas, "wheel", event => {
+    event.preventDefault(); cancelPan();
+    const plot = mapPlotGeometry(width, height), point = canvasPoint(event);
+    const inside = point.x >= plot.left && point.x <= plot.left + plot.size && point.y >= plot.top && point.y <= plot.top + plot.size;
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
+    zoom(Math.exp(-Math.max(-200, Math.min(200, pixels)) * .002), inside ? point : undefined);
+  }, { passive: false });
+  listen(canvas, "pointerdown", event => {
+    if (event.button !== 0 || panGesture) return;
+    event.preventDefault(); canvas.focus();
+    panGesture = { id: event.pointerId, point: canvasPoint(event) };
+    canvas.setPointerCapture?.(event.pointerId); canvas.dataset.dragging = "true";
+  });
+  listen(canvas, "pointermove", event => {
+    if (!panGesture || event.pointerId !== panGesture.id) return;
+    const point = canvasPoint(event);
+    viewport = panMapViewport(viewport, { x: point.x - panGesture.point.x, y: point.y - panGesture.point.y }, { width, height });
+    panGesture.point = point; render();
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) listen(canvas, type, event => {
+    if (panGesture?.id === event.pointerId) cancelPan();
+  });
+  listen(canvas, "keydown", event => {
+    if (["+", "=", "-", "Home", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) event.preventDefault();
+    else return;
+    cancelPan();
+    if (event.key === "+" || event.key === "=") zoom(1.5);
+    else if (event.key === "-") zoom(1 / 1.5);
+    else if (event.key === "Home") { fitCurrentMap(); render(); }
+    else {
+      const offsets = { ArrowLeft: [35, 0], ArrowRight: [-35, 0], ArrowUp: [0, 35], ArrowDown: [0, -35] };
+      viewport = panMapViewport(viewport, { x: offsets[event.key][0], y: offsets[event.key][1] }, { width, height }); render();
+    }
+  });
 
   function updateRaster(snap) {
     const map = snap.map;
@@ -202,28 +278,33 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   function draw(snap) {
     if (!context || width < 1 || height < 1) return;
     updateRaster(snap);
-    const radius = Number(range.value), scale = Math.min(Math.max(60, width - 62), Math.max(45, height - 45)) / (radius * 2);
+    const radius = viewport.radius, plot = mapPlotGeometry(width, height), scale = plot.size / (radius * 2);
+    const lowX = viewport.x - radius, highX = viewport.x + radius, lowY = viewport.y - radius, highY = viewport.y + radius;
     const cx = width / 2, cy = height / 2;
     const reference = snap.viewReference || { x: 0, y: 0, heading_deg: 0 };
     const angle = (reference.heading_deg || 0) * Math.PI / 180, cosine = Math.cos(angle), sine = Math.sin(angle);
     const view = point => ({ x: cosine * (point.x - reference.x) + sine * (point.y - reference.y), y: -sine * (point.x - reference.x) + cosine * (point.y - reference.y) });
-    const sx = value => cx + value * scale, sy = value => cy - value * scale;
+    const sx = value => cx + (value - viewport.x) * scale, sy = value => cy - (value - viewport.y) * scale;
     context.clearRect(0, 0, width, height); context.fillStyle = "#fff"; context.fillRect(0, 0, width, height);
-    context.save(); context.beginPath(); context.rect(sx(-radius), sy(radius), radius * 2 * scale, radius * 2 * scale); context.clip();
+    context.save(); context.beginPath(); context.rect(plot.left, plot.top, plot.size, plot.size); context.clip();
     if (snap.map) {
+      context.fillStyle = "#e8edf1"; context.fillRect(plot.left, plot.top, plot.size, plot.size);
       const grid = snap.map.grid;
-      context.save(); context.translate(cx, cy); context.scale(scale, -scale); context.rotate(-angle); context.translate(-reference.x, -reference.y);
+      context.save(); context.translate(cx, cy); context.scale(scale, -scale); context.translate(-viewport.x, -viewport.y); context.rotate(-angle); context.translate(-reference.x, -reference.y);
       context.imageSmoothingEnabled = false;
       context.drawImage(raster, grid.origin_m[0], grid.origin_m[1], grid.width * grid.resolution_m, grid.height * grid.resolution_m);
       context.restore();
-    } else { context.fillStyle = "#f8fafc"; context.fillRect(sx(-radius), sy(radius), radius * 2 * scale, radius * 2 * scale); }
-    const step = radius <= 1 ? .25 : radius <= 2 ? .5 : radius <= 4 ? 1 : 2;
+    } else { context.fillStyle = "#f8fafc"; context.fillRect(plot.left, plot.top, plot.size, plot.size); }
+    const targetStep = radius / 4, power = 10 ** Math.floor(Math.log10(targetStep));
+    const step = [1, 2, 5, 10].find(value => value * power >= targetStep) * power;
+    const ticksX = [], ticksY = [];
+    for (let tick = Math.ceil(lowX / step) * step; tick <= highX + step * .00001; tick += step) ticksX.push(tick);
+    for (let tick = Math.ceil(lowY / step) * step; tick <= highY + step * .00001; tick += step) ticksY.push(tick);
     context.strokeStyle = "#d7e1ec88"; context.lineWidth = 1;
-    for (let tick = Math.ceil(-radius / step) * step; tick <= radius + .0001; tick += step) {
-      context.beginPath(); context.moveTo(sx(tick), sy(-radius)); context.lineTo(sx(tick), sy(radius)); context.moveTo(sx(-radius), sy(tick)); context.lineTo(sx(radius), sy(tick)); context.stroke();
-    }
+    for (const tick of ticksX) { context.beginPath(); context.moveTo(sx(tick), sy(lowY)); context.lineTo(sx(tick), sy(highY)); context.stroke(); }
+    for (const tick of ticksY) { context.beginPath(); context.moveTo(sx(lowX), sy(tick)); context.lineTo(sx(highX), sy(tick)); context.stroke(); }
     context.strokeStyle = "#91a7b6";
-    context.beginPath(); context.moveTo(sx(-radius), cy); context.lineTo(sx(radius), cy); context.moveTo(cx, sy(-radius)); context.lineTo(cx, sy(radius)); context.stroke();
+    context.beginPath(); context.moveTo(sx(lowX), sy(0)); context.lineTo(sx(highX), sy(0)); context.moveTo(sx(0), sy(lowY)); context.lineTo(sx(0), sy(highY)); context.stroke();
     for (const point of snap.points || []) {
       const shown = view(point);
       context.fillStyle = point.classification === "match" ? "#08735d" : point.classification === "different" ? "#cd721b" : "#98a6b0";
@@ -236,12 +317,12 @@ export function mountMappingView(container, { clock = () => performance.now(), s
       context.beginPath(); context.moveTo(11, 0); context.lineTo(-7, -6); context.lineTo(-4, 0); context.lineTo(-7, 6); context.closePath(); context.fill(); context.stroke(); context.restore();
     }
     context.restore(); context.strokeStyle = "#c4d1da"; context.lineWidth = 1;
-    context.strokeRect(sx(-radius), sy(radius), radius * 2 * scale, radius * 2 * scale);
+    context.strokeRect(plot.left, plot.top, plot.size, plot.size);
     context.fillStyle = "#52647a"; context.font = "10px system-ui, sans-serif"; context.textAlign = "center";
-    for (let tick = Math.ceil(-radius / step) * step; tick <= radius + .0001; tick += step) {
-      const label = Math.abs(tick) < .00001 ? "0" : `${tick}`;
-      context.fillText(label, sx(tick), sy(-radius) + 13); context.textAlign = "right"; context.fillText(label, sx(-radius) - 6, sy(tick) + 3); context.textAlign = "center";
-    }
+    const tickLabel = tick => `${Math.abs(tick) < step * .00001 ? 0 : Number(tick.toFixed(3))}`;
+    for (const tick of ticksX) context.fillText(tickLabel(tick), sx(tick), plot.top + plot.size + 13);
+    context.textAlign = "right";
+    for (const tick of ticksY) context.fillText(tickLabel(tick), plot.left - 6, sy(tick) + 3);
     context.textAlign = "left"; context.fillText("Y · izquierda ↑", 7, 12);
     context.textAlign = "right"; context.fillText("X · avance → · m", width - 7, height - 4);
     if (!snap.map) { context.textAlign = "center"; context.fillText("Crea o carga una referencia", cx, cy + 25); }
@@ -249,10 +330,15 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     canvas.dataset.livePointCount = String(snap.points?.length || 0);
     canvas.dataset.poseX = snap.displayPose ? String(snap.displayPose.x) : "";
     canvas.dataset.poseY = snap.displayPose ? String(snap.displayPose.y) : "";
+    canvas.dataset.radius = String(radius); canvas.dataset.viewX = String(viewport.x); canvas.dataset.viewY = String(viewport.y);
   }
   function render(now = clock()) {
     if (destroyed) return;
     const snap = currentSnapshot(now), available = scanFresh(now, snap), shownPose = snap.displayPose;
+    const preset = [1, 2, 4, 8, 12].find(value => Math.abs(value - viewport.radius) < 1e-9);
+    customRange.textContent = `${number.format(viewport.radius)} m · libre`;
+    range.value = preset ? String(preset) : "custom";
+    zoomIn.disabled = viewport.radius <= MIN_MAP_RADIUS; zoomOut.disabled = viewport.radius >= MAX_MAP_RADIUS;
     x.textContent = shownPose ? `${number.format(shownPose.x)} m` : "—";
     y.textContent = shownPose ? `${number.format(shownPose.y)} m` : "—";
     x.dataset.state = y.dataset.state = shownPose ? snap.poseFresh ? "live" : "stale" : "waiting";
@@ -283,7 +369,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     draw(snap);
   }
   function resize() {
-    const bounds = stage.getBoundingClientRect();
+    const bounds = canvas.getBoundingClientRect();
     if (bounds.width < 1 || bounds.height < 1) return;
     width = bounds.width; height = bounds.height;
     const ratio = globalThis.devicePixelRatio || 1;
@@ -293,6 +379,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   function setPose(pose, now = clock(), options = {}) {
     const result = model.setPose(pose, now, options);
     if (!["invalid", "replay"].includes(result?.kind)) rawPose = pose ? { ...pose } : null;
+    if (result?.kind === "frame") fitCurrentMap();
     render(now); return result;
   }
   function acceptScan(scan, now = clock(), options = {}) {
@@ -306,6 +393,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   function resetView() {
     return attempt(() => {
       importToken++; model.resetView(null, clock());
+      cancelPan(); viewport = { ...viewport, x: 0, y: 0 };
       message("X/Y y ejes de vista en cero. Referencia guardada y rutas conservadas.");
       return true;
     });
@@ -332,9 +420,9 @@ export function mountMappingView(container, { clock = () => performance.now(), s
       if (active) message("Adquisición LiDAR pausada; posición y referencia conservadas.");
       render();
     },
-    disconnect() { importToken++; model.clearConnection(); rawPose = null; lastScanAt = lastScanKey = lastScanBoot = null; render(); },
+    disconnect() { importToken++; model.clearConnection(); rawPose = null; lastScanAt = lastScanKey = lastScanBoot = null; fitCurrentMap(); render(); },
     destroy() {
-      destroyed = true; importToken++; observer?.disconnect();
+      destroyed = true; importToken++; cancelPan(); observer?.disconnect();
       for (const remove of listeners) remove();
       for (const url of urls) URL.revokeObjectURL(url);
       for (const node of [setupDialog, loadDialog, alignDialog]) node.remove();

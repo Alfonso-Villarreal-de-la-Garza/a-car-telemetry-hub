@@ -7,6 +7,24 @@ sigue en el panel inferior. La distribución principal es blanca y conserva el
 espacio de los encoders y la IMU en Navegación. El mapa ocupa la mayor parte del
 apartado LiDAR; la lectura en vivo queda en una columna lateral.
 
+## Zoom y desplazamiento del mapa
+
+- La rueda del mouse acerca o aleja manteniendo fijo el punto bajo el cursor.
+- **+ / −** cambia la escala desde el centro de la vista.
+- Arrastrar el mapa desplaza la vista; en pantalla táctil se puede arrastrar con
+  un dedo y utilizar los botones de zoom.
+- **Ajustar** encuadra todas las celdas observadas y el origen. También se aplica
+  al cargar un mapa, para mostrarlo completo.
+- **Origen** centra la vista en X/Y cero sin cambiar la escala ni la posición
+  estimada del carrito.
+- Con el mapa enfocado, **+ / −**, las flechas y **Home** permiten acercar,
+  desplazar y ajustar la vista desde el teclado.
+
+El radio visible se limita entre 0.25 y 25 m. El selector Radio conserva sus
+valores rápidos y muestra la escala libre al usar la rueda. El zoom no modifica
+la cuadrícula, el archivo JSON, X/Y, la comparación ni las referencias de las
+rutas. Acercar una celda de 10 cm no aumenta su resolución física.
+
 ## Prueba que puede repetir el equipo
 
 1. Fijar el LiDAR con el rotor libre. Dejar el carrito quieto en una posición y
@@ -99,7 +117,7 @@ puerto simulado en una instancia aislada de Chrome, sin conexión física al
 carrito. El resultado y las capturas quedan en
 `build/lidar-mapping-qa/`.
 
-La revisión con pestaña LiDAR pasó 173 pruebas Node (incluidas 17 del motor de mapas), 21
+La revisión con zoom pasó 180 pruebas Node (incluidas 17 del motor de mapas y 7 de la cámara), 28
 comprobaciones del flujo en navegador y 33 de regresión del editor de rutas.
 Se comprobó ausencia de scroll y controles recortados a 1280 × 720 y
 1440 × 900. El lienzo del mapa mide aproximadamente 943 × 401 y 1070 × 581
