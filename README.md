@@ -10,17 +10,18 @@ La ampliación de banco posterior incorpora
 sesenta segundos en el perfil que bloquea los motores. La etiqueta del
 respaldo anterior permanece intacta.
 
-Navegación incorpora ahora [mapas LiDAR y comparación en vivo](docs/MAPAS_LIDAR.md):
+El apartado LiDAR incorpora [mapas y comparación en vivo](docs/MAPAS_LIDAR.md):
 Crear, Finalizar, Guardar/Cargar JSON y Comparar, junto con posición X/Y relativa
 al inicio o a Reset X/Y. El editor de Waypoints continúa en su propia pestaña.
 La referencia se mantiene fija durante la comparación y el cero de vista no
-modifica sus coordenadas guardadas.
+modifica sus coordenadas guardadas. El mapa tiene una vista grande propia;
+los encoders y la IMU siguen en Navegación.
 
 Odometría presenta el carrito completo, su posición X/Y de la pose P1 del
 STM32, giro relativo de la IMU, velocidad estimada y estado de control.
-Navegación reúne las
-cuatro ruedas, ultrasónico, giro relativo de la IMU y las dos vistas LiDAR
-con mapa y waypoints. El apartado PID agrega ganancias
+Navegación reúne las cuatro ruedas, ultrasónico y giro relativo de la IMU.
+LiDAR contiene el mapa grande, waypoints y la lectura en vivo lateral.
+El apartado PID agrega ganancias
 Kp, Ki y Kd por rueda, referencia, referencia con rampa, RPM medidas,
 error y duty. Error = referencia − medición.
 

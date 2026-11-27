@@ -313,7 +313,7 @@
   <style>
     main { width: calc(100% - 2rem); max-width: none; gap: .7rem; }
     .topbar { flex-wrap: nowrap; gap: .5rem; padding: 0; border-bottom: 1px solid var(--border); }
-    .view-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex: 1; gap: 0; }
+    .view-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); flex: 1; gap: 0; }
     .view-tabs button { min-height: 3.1rem; border: 0; border-bottom: 3px solid transparent; border-radius: 0; font-size: 1rem; }
     .view-tabs [aria-selected="true"] { background: #f2faf7; border-bottom-color: var(--accent); }
     .connection-toolbar { display: flex; align-items: center; justify-content: space-between; gap: .65rem; min-height: 2.75rem; }
@@ -382,6 +382,38 @@
       .wheel-grid { grid-template-columns: 1fr; grid-template-rows: auto; }
       .diagnostics { gap: .5rem 1rem; }
     }
+    #navigation-view { grid-template-columns: minmax(0, 1fr); }
+    #lidar-view {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(230px, .26fr);
+      grid-template-rows: minmax(0, 1fr);
+      gap: var(--gap);
+      min-width: 0;
+      min-height: 0;
+    }
+    #lidar-view > .lidar { min-height: 0; overflow: hidden; }
+    #lidar-view .mapping-panel { gap: .25rem; padding: .35rem; }
+    #lidar-view .mapping-panel button, #lidar-view .mapping-panel select {
+      font-size: .75rem;
+      min-height: 1.65rem;
+      padding: .2rem .4rem;
+    }
+    #lidar-view .mapping-tools label, #lidar-view .mapping-position { font-size: .72rem; }
+    #lidar-view .mapping-position strong { font-size: 1.1rem; }
+    #lidar-view .mapping-legend { font-size: .68rem; }
+    #lidar-view .mapping-summary { font-size: .7rem; }
+    #lidar-view .lidar-live-tools { align-content: flex-start; }
+    #lidar-view #lidar-command-status { flex-basis: 100%; line-height: 1.4; }
+    #lidar-view #lidar-live-view { flex: 0 1 17rem; min-height: 10rem; }
+    @media (min-width: 850px) and (min-height: 550px) {
+      main:has(#lidar-view:not([hidden])) { grid-template-rows: auto auto minmax(0, 1fr); }
+      main:has(#lidar-view:not([hidden])) > .note { display: none; }
+    }
+    @media (max-width: 849px), (max-height: 549px) {
+      #lidar-view { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; }
+      #lidar-view .waypoint-map .lidar-view { min-height: 30rem; }
+      #lidar-view #lidar-live-view { min-height: 15rem; }
+    }
   </style>
   <script type="module" src="app.js"></script>
 </head>
@@ -391,6 +423,7 @@
       <nav class="view-tabs" role="tablist" aria-label="Apartados del hub">
         <button id="odometry-tab" type="button" role="tab" aria-selected="true" aria-controls="odometry-view">Odometría</button>
         <button id="navigation-tab" type="button" role="tab" aria-selected="false" aria-controls="navigation-view">Navegación</button>
+        <button id="lidar-tab" type="button" role="tab" aria-selected="false" aria-controls="lidar-view">LiDAR</button>
         <button id="pid-tab" type="button" role="tab" aria-selected="false" aria-controls="pid-view">PID</button>
       </nav>
       <details id="more-menu" class="more-menu">
@@ -559,7 +592,8 @@
         </article>
       </section>
 
-      <section class="lidar-stack" aria-label="Vistas del LiDAR">
+    </div>
+    <section class="lidar-stack" id="lidar-view" role="tabpanel" aria-labelledby="lidar-tab" aria-label="Vistas del LiDAR" hidden>
         <article class="lidar waypoint-map" aria-labelledby="lidar-map-title">
           <div class="map-panel-heading">
             <h2 id="lidar-map-title">Mapa y rutas</h2>
@@ -586,8 +620,7 @@
           </div>
           <p id="lidar-live-status" role="status">Marco del sensor · montaje angular sin calibrar · sin mapa acumulado</p>
         </article>
-      </section>
-    </div>
+    </section>
     <section id="pid-view" role="tabpanel" aria-labelledby="pid-tab" hidden></section>
     <p class="note">330 RPM equivalen al 100 % de la barra. La posición parte de cero al arrancar la tarjeta. El signo indica el sentido de giro. Conversión de banco de 1132.1 cuentas por vuelta del eje de salida.</p>
   </main>

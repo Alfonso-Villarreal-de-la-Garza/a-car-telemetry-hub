@@ -222,11 +222,11 @@ test("normal firmware identity pauses mapping scans without resetting the X/Y co
   assert.equal(h.captures.mappingDisconnects, disconnects, "normal identity must not establish a new position origin");
 });
 
-test("three top tabs select one pane and preserve the local Reset action", () => {
+test("four top tabs select one pane and preserve the local Reset action", () => {
   const h = harness();
-  for (const selected of ["odometry", "navigation", "pid"]) {
+  for (const selected of ["odometry", "navigation", "lidar", "pid"]) {
     h.location.hash = `#${selected}`; h.get("more-menu").open = true; h.api.showView();
-    for (const view of ["odometry", "navigation", "pid"]) {
+    for (const view of ["odometry", "navigation", "lidar", "pid"]) {
       assert.equal(h.get(`${view}-view`).hidden, view !== selected);
       assert.equal(h.get(`${view}-tab`).attributes["aria-selected"], String(view === selected));
     }
@@ -234,6 +234,7 @@ test("three top tabs select one pane and preserve the local Reset action", () =>
   }
   h.location.hash = "#sensors"; h.api.showView();
   assert.equal(h.get("navigation-view").hidden, false);
+  assert.equal(h.get("lidar-view").hidden, true);
   h.location.hash = "#telemetry"; h.api.showView();
   assert.equal(h.get("odometry-view").hidden, false);
   assert.match(html, /id="zero-reference"[^>]*title="Cero de vista/);

@@ -1,16 +1,17 @@
 # Mapas LiDAR y posición relativa en la GUI
 
-La pestaña **Navegación → Mapa LiDAR** permite crear una referencia, congelarla,
+La pestaña principal **LiDAR → Mapa LiDAR** permite crear una referencia, congelarla,
 guardarla como archivo JSON, cargarla y compararla con escaneos nuevos. La pestaña
 contigua **Waypoints** conserva el editor de rutas. La lectura polar del LiDAR
 sigue en el panel inferior. La distribución principal es blanca y conserva el
-espacio de los encoders y la IMU.
+espacio de los encoders y la IMU en Navegación. El mapa ocupa la mayor parte del
+apartado LiDAR; la lectura en vivo queda en una columna lateral.
 
 ## Prueba que puede repetir el equipo
 
 1. Fijar el LiDAR con el rotor libre. Dejar el carrito quieto en una posición y
    orientación marcadas en el piso. Usar objetos que crucen el plano del láser.
-2. Abrir `http://127.0.0.1:8766/#navigation` en Chrome o Edge y conectar el
+2. Abrir `http://127.0.0.1:8766/#lidar` en Chrome o Edge y conectar el
    **ST-LINK de la NUCLEO**, a 230400 baudios. El flujo actual de nubes LiDAR
    requiere USB directo; el receptor ESP-NOW aún no transporta esas nubes.
 3. Pulsar **Escanear 60 s** y esperar puntos recientes y posición P1 válida.
@@ -98,9 +99,11 @@ puerto simulado en una instancia aislada de Chrome, sin conexión física al
 carrito. El resultado y las capturas quedan en
 `build/lidar-mapping-qa/`.
 
-La revisión pasó 173 pruebas Node (incluidas 17 del motor de mapas), 18
+La revisión con pestaña LiDAR pasó 173 pruebas Node (incluidas 17 del motor de mapas), 21
 comprobaciones del flujo en navegador y 33 de regresión del editor de rutas.
 Se comprobó ausencia de scroll y controles recortados a 1280 × 720 y
-1440 × 900. La evidencia usa datos simulados; queda pendiente la prueba física
-en la zona preparada por el equipo. La versión está disponible en localhost;
+1440 × 900. El lienzo del mapa mide aproximadamente 943 × 401 y 1070 × 581
+píxeles, respectivamente. La evidencia automática usa datos simulados; el primer
+mapa físico provisional se guarda por separado en el equipo del usuario.
+La versión está disponible en localhost;
 el dominio y los microcontroladores conservan sus versiones previamente cargadas.

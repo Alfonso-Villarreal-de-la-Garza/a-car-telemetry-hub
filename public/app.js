@@ -12,8 +12,8 @@ mountPidView(document.getElementById("pid-view"));
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
 const mappingView = mountMappingView(document.getElementById("mapping-panel"));
 function showView() {
-  const selected = location.hash === "#pid" ? "pid" : ["#navigation", "#sensors"].includes(location.hash) ? "navigation" : "odometry";
-  for (const view of ["odometry", "navigation", "pid"]) {
+  const selected = location.hash === "#pid" ? "pid" : location.hash === "#lidar" ? "lidar" : ["#navigation", "#sensors"].includes(location.hash) ? "navigation" : "odometry";
+  for (const view of ["odometry", "navigation", "lidar", "pid"]) {
     document.getElementById(`${view}-view`).hidden = view !== selected;
     document.getElementById(`${view}-tab`).setAttribute("aria-selected", String(view === selected));
   }
@@ -21,6 +21,7 @@ function showView() {
 }
 document.getElementById("pid-tab").addEventListener("click", () => { location.hash = "pid"; });
 document.getElementById("navigation-tab").addEventListener("click", () => { location.hash = "navigation"; });
+document.getElementById("lidar-tab").addEventListener("click", () => { location.hash = "lidar"; });
 document.getElementById("odometry-tab").addEventListener("click", () => { location.hash = "odometry"; });
 window.addEventListener("hashchange", showView);
 showView();
