@@ -7,8 +7,10 @@ import { ImuTracker } from "./imu.js";
 import { ESP_NOW_SERIAL_LINE_BYTES, parseEspNowEnvelope, startEspNowTelemetry } from "./espnow.js";
 import { LidarTracker, LidarCommandGate, mountLidarView } from "./lidar.js";
 import { mountMappingView } from "./mapping-ui.js";
+import { RemoteCommandClient, REMOTE_OP } from "./remote-control.js";
+import { AutonomyRun, mountAutonomyView } from "./autonomy-ui.js";
 
-mountPidView(document.getElementById("pid-view"));
+const pidView = mountPidView(document.getElementById("pid-view"), { onApplyGains: applyPidGains });
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
 const mappingView = mountMappingView(document.getElementById("mapping-panel"));
 function showView() {
@@ -91,6 +93,55 @@ let diagnosticBoot = null;
 let selectedDiagnosticKey = null;
 const diagnosticDialog = byId("diagnostic-dialog");
 const diagnosticSelect = byId("diagnostic-history");
+let remoteQueued = 0;
+const remoteClient = new RemoteCommandClient({ write: writeRemoteCommand, clock: () => performance.now(),
+  onChange: renderRemoteControls, setTimeoutImpl: setTimeout, clearTimeoutImpl: clearTimeout });
+const autonomyRun = new AutonomyRun(remoteClient, { clock: () => performance.now(), onChange: renderRemoteControls,
+  setIntervalImpl: setInterval, clearIntervalImpl: clearInterval });
+const autonomyView = mountAutonomyView(pidView?.autonomyContainer, { run: autonomyRun,
+  calibrate: () => sendRemoteConfiguration(REMOTE_OP.IMU_CALIBRATE, "Calibración aceptada: conserva el carrito inmóvil y espera el estado de la IMU."),
+  zero: () => sendRemoteConfiguration(REMOTE_OP.NAV_ZERO, "Cero de posición fusionada y giro aceptado; las cuentas originales de los encoders se conservan. Espera la nueva referencia."),
+  download: downloadAutonomyEvidence });
+
+function renderRemoteControls() {
+  pidView?.setRemoteState?.({ problem: remoteClient.problem({ disarmed: true }), pending: remoteClient.pending.size > 0 });
+  autonomyView?.render();
+}
+
+async function applyPidGains(wheel, gains) {
+  return remoteClient.request(REMOTE_OP.PID, { wheel: channels.indexOf(wheel), gains });
+}
+
+async function sendRemoteConfiguration(op, notice) {
+  await remoteClient.request(op);
+  autonomyRun.notice = notice; renderRemoteControls();
+}
+
+function downloadAutonomyEvidence(csv) {
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const anchor = document.createElement("a"); anchor.href = url; anchor.download = "A-CAR_autonomy_1m.csv";
+  document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function writeRemoteCommand(wire, command) {
+  const boundPort = serialPort, token = serialConnectionToken;
+  if (remoteQueued >= (command.op === REMOTE_OP.STOP ? 3 : 2)) throw new Error("Salida USB ocupada: parada por pérdida de supervisión.");
+  remoteQueued++;
+  const job = lidarWrites.catch(() => {}).then(async () => {
+    if (mode !== "serial" || !serialBridgeActive || !boundPort?.writable || serialPort !== boundPort || token !== serialConnectionToken ||
+        remoteClient.context?.carSession !== command.carSession || remoteClient.context?.bootId !== command.bootId ||
+        (command.op !== REMOTE_OP.STOP && performance.now() - command.sentAt > 150))
+      throw new Error("Cambió la conexión o la orden venció antes de enviarse.");
+    const writer = boundPort.writable.getWriter();
+    try { await writer.write(new TextEncoder().encode(wire)); } finally { writer.releaseLock(); }
+  });
+  lidarWrites = job;
+  try { await job; } finally { remoteQueued--; }
+}
+
+document.addEventListener?.("visibilitychange", () => autonomyRun.setHidden(document.visibilityState !== "visible"));
+window.addEventListener("pagehide", () => autonomyRun.setHidden(true));
+setInterval(renderRemoteControls, 100);
 
 function renderLidar() {
   const now = performance.now(), view = lidar.view(now);
@@ -422,6 +473,7 @@ function setStatus(message, state = "idle") {
 
 function setMode(next) {
   if (next !== mode) {
+    autonomyRun.disconnect(); remoteClient.setContext(null);
     clearLidar();
     diagnosticReceivedAt = null;
     waypointEditor.onSourceDisconnect();
@@ -679,6 +731,7 @@ function consume(line) {
       });
     }
     updatePidView(pid, performance.now() - serialDataAgeMs);
+    if (serialBridgeActive) { remoteClient.acceptPid(pid, serialDataAgeMs); autonomyRun.acceptPid(pid, serialDataAgeMs); }
     clearTimeout(pidTimer);
     pidTimer = setTimeout(clearPidView, Math.max(0, (serialBridgeActive ? 1000 : 2000) - serialDataAgeMs));
     return;
@@ -733,6 +786,15 @@ function consume(line) {
 function snapshotCallbacks(source) {
   const bridge = source === "espnow";
   return {
+    onRemoteContext(snapshot, timing) {
+      const bootId = snapshot.boot?.stm_boot_id;
+      remoteClient.setContext({ source, connected: mode === "serial" && serialBridgeActive,
+        carSession: snapshot.session, bootId, telemetrySequence: snapshot.sequence,
+        receivedAt: timing.receivedAt, ageMs: timing.ageMs, control: parseControlFrame(snapshot.lines[1]), manual: snapshot.manual });
+      renderRemoteControls();
+    },
+    onRemoteAck(wire, ageMs) { remoteClient.acceptAck(wire, ageMs); renderRemoteControls(); },
+    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); renderRemoteControls(); },
     onSnapshot(snapshot, reset, timing = {}) {
       if (reset) {
         mappingView.disconnect();
@@ -774,6 +836,7 @@ function snapshotCallbacks(source) {
       diagnosticTransport = value; renderDiagnostics();
     },
     onReset() {
+      autonomyRun.disconnect(); remoteClient.setContext(null);
       mappingView.disconnect();
       resetLocalReferences(); lastWheelSnapshot = null; clearReadings(); clearSensors();
       waypointEditor.clearPosePresentation?.(); renderOdometry();
@@ -834,6 +897,7 @@ async function connectSerial() {
       endState = error.name === "NotFoundError" ? "idle" : "error";
     }
   } finally {
+    autonomyRun.disconnect(); remoteClient.setContext(null);
     serialPort = null; ++serialConnectionToken;
     await lidarWrites.catch(() => {});
     usbBridge?.stop(); usbBridge = null;
@@ -914,6 +978,7 @@ wifi.addEventListener("click", () => {
 demo.addEventListener("click", startDemo);
 disconnect.addEventListener("click", async () => {
   if (reader) {
+    if (autonomyRun.active || autonomyRun.record?.state === 1) await autonomyRun.stop("Cierre USB solicitado: parada enviada; vuelve a iniciar manualmente.");
     stopped = true;
     setMode("closing");
     clearTimeout(staleTimer);

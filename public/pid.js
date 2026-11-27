@@ -3,14 +3,25 @@ const names = { lf: "Delantera izquierda", rf: "Delantera derecha", lb: "Trasera
 const number = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 2 });
 const gainNumber = new Intl.NumberFormat("es-MX", { maximumSignificantDigits: 6 });
 const styles = `
-  .pid-shell { height:100%; min-height:0; display:grid; grid-template-rows:auto auto minmax(180px,1fr); gap:.65rem; }
+  .pid-shell { height:100%; min-height:0; display:grid; grid-template-rows:auto auto auto minmax(130px,1fr); gap:.4rem; }
+  .pid-shell [hidden] { display:none; }
+  .pid-shell[data-section="autonomy"] { grid-template-rows:auto minmax(0,1fr); }
+  .pid-subviews,.pid-gain-editor { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .5rem; }
+  .pid-subviews button { padding:.25rem .5rem; }
+  .pid-subviews button[aria-pressed="true"] { background:#e5f4ee; border-color:var(--accent,#08735d); color:var(--accent,#08735d); }
+  .pid-gain-editor { font-size:.73rem; border:1px solid var(--border,#d7e1ec); border-radius:.6rem; padding:.35rem .5rem; }
+  .pid-gain-editor label { display:flex; align-items:center; gap:.25rem; }
+  .pid-gain-editor input { width:5.5rem; min-width:0; padding:.25rem; font-size:.75rem; }
+  .pid-gain-editor button { padding:.3rem .5rem; }
+  .pid-gain-editor p { margin:0; flex:1 1 18rem; font-size:.7rem; color:var(--muted,#52647a); }
+  .pid-autonomy-host { min-height:0; }
   .pid-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.35rem 1rem; }
   .pid-heading h2 { font-size:1.05rem; }
   .pid-heading p, .pid-explanation { margin:0; color:var(--muted,#52647a); font-size:.76rem; }
   .pid-table-wrap { min-width:0; overflow-x:auto; border:1px solid var(--border,#d7e1ec); border-radius:.7rem; }
   .pid-table { width:100%; border-collapse:collapse; text-align:right; font-size:.8rem; font-variant-numeric:tabular-nums; }
   .pid-table caption { text-align:left; padding:.45rem .7rem; color:var(--muted,#52647a); font-size:.75rem; }
-  .pid-table th,.pid-table td { padding:.55rem .65rem; white-space:nowrap; border-top:1px solid var(--border,#d7e1ec); }
+  .pid-table th,.pid-table td { padding:.32rem .55rem; white-space:nowrap; border-top:1px solid var(--border,#d7e1ec); }
   .pid-table th:first-child,.pid-table td:first-child { text-align:left; }
   .pid-table thead { background:#f4f7fa; color:var(--muted,#52647a); }
   .pid-table tbody th { color:var(--accent,#08735d); }
@@ -18,7 +29,7 @@ const styles = `
   .pid-table [data-selected="true"] { background:#f1f9f6; }
   .pid-table [hidden], .pid-wheel-select [hidden] { display:none; }
   .pid-unit { display:block; font-size:.67rem; font-weight:400; margin-top:.1rem; }
-  .pid-chart { min-height:0; display:grid; grid-template-rows:auto minmax(160px,1fr); gap:.45rem; border:1px solid var(--border,#d7e1ec); border-radius:.7rem; padding:.65rem; }
+  .pid-chart { min-height:0; display:grid; grid-template-rows:auto minmax(100px,1fr); gap:.35rem; border:1px solid var(--border,#d7e1ec); border-radius:.7rem; padding:.5rem; }
   .pid-chart-toolbar,.pid-wheel-select,.pid-legend { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .65rem; }
   .pid-chart-toolbar { justify-content:space-between; }
   .pid-wheel-select button { padding:.3rem .6rem; }
@@ -30,9 +41,9 @@ const styles = `
   .pid-swatch.measured { border-color:#08735d; }
   .pid-swatch.error { border-color:#a25519; }
   .pid-canvas-wrap { min-height:0; position:relative; }
-  .pid-canvas-wrap canvas { display:block; width:100%; height:100%; min-height:160px; }
+  .pid-canvas-wrap canvas { display:block; width:100%; height:100%; min-height:100px; }
   @media(max-width:800px) {
-    .pid-shell { grid-template-rows:auto auto minmax(280px,1fr); }
+    .pid-shell { grid-template-rows:auto auto auto minmax(130px,1fr); }
     .pid-table th,.pid-table td { padding:.45rem; }
   }
 `;
@@ -46,6 +57,8 @@ let tableRows = {};
 let chartHistory = [];
 let pendingDraw = false;
 let rearGrouped = false;
+let latestFrame = null, gainDirty = false, gainPending = false, remotePending = false, gainProblem = "Conecta el receptor ESP-NOW por USB.";
+let gainAction = null, gainNotice = "Ganancias provisionales en RAM · edita la rueda seleccionada con el carrito quieto y desarmado; se pierden al reiniciar el STM32.";
 
 const wheelExplanation = "Error = referencia − medición. Ganancias expresadas para una salida de duty entre 0 y 1.";
 const groupExplanation = "Tres lazos PID. El error de Traseros usa el promedio de LB y RB. Los cuatro encoders individuales siguen en Telemetría.";
@@ -214,7 +227,7 @@ function drawChart() {
   }
 }
 
-export function mountPidView(container) {
+export function mountPidView(container, { onApplyGains = null } = {}) {
   observer?.disconnect();
   if (!document.getElementById("pid-panel-style")) {
     const style = document.createElement("style");
@@ -223,13 +236,19 @@ export function mountPidView(container) {
     document.head.append(style);
   }
   container.innerHTML = `
-    <div class="pid-shell">
+    <div class="pid-shell" data-section="pid">
       <div class="pid-heading">
         <div>
           <h2>Control de velocidad PID</h2>
           <p class="pid-explanation" data-pid-explanation>${wheelExplanation}</p>
         </div>
         <p data-pid-status>Sin telemetría PID</p>
+        <div class="pid-subviews" role="group" aria-label="Vista de control"><button type="button" data-pid-section="pid" aria-pressed="true">Ganancias y RPM</button><button type="button" data-pid-section="autonomy" aria-pressed="false">Prueba autónoma 1 m</button></div>
+      </div>
+      <div class="pid-gain-editor" aria-label="Editar ganancias PID provisionales">
+        <strong data-pid-edit-wheel>LF</strong>
+        ${["kp", "ki", "kd"].map(key => `<label>${key.toUpperCase()} <input type="number" data-pid-gain="${key}" aria-label="Ganancia ${key.toUpperCase()} provisional" min="0" max="10" step="any" inputmode="decimal" disabled></label>`).join("")}
+        <button type="button" data-pid-apply disabled>Aplicar ganancias</button><p data-pid-gain-status>${gainNotice}</p>
       </div>
       <div class="pid-table-wrap">
         <table class="pid-table">
@@ -266,9 +285,11 @@ export function mountPidView(container) {
         </div>
         <div class="pid-canvas-wrap"><canvas role="img" aria-label="Historial de referencia, velocidad medida y error en revoluciones por minuto, hasta 60 segundos"></canvas></div>
       </div>
+      <div class="pid-autonomy-host" data-pid-autonomy hidden></div>
     </div>
   `;
   root = container;
+  gainAction = onApplyGains; gainDirty = false; gainPending = false; latestFrame = null;
   rearGrouped = false;
   canvas = container.querySelector("canvas");
   tableRows = Object.fromEntries(wheels.map((wheel) => [
@@ -280,6 +301,7 @@ export function mountPidView(container) {
       selectedWheel = button.dataset.pidSelect;
       for (const item of selectedButtons) item.setAttribute("aria-pressed", String(item === button));
       for (const wheel of wheels) tableRows[wheel].dataset.selected = String(wheel === selectedWheel);
+      gainDirty = false; renderGainEditor();
       queueDraw();
     });
   }
@@ -287,12 +309,49 @@ export function mountPidView(container) {
   tableRows.lf.dataset.selected = "true";
   observer = new ResizeObserver(queueDraw);
   observer.observe(container);
+  for (const input of container.querySelectorAll("[data-pid-gain]")) input.addEventListener("input", () => { gainDirty = true; });
+  container.querySelector("[data-pid-apply]").addEventListener("click", async () => {
+    if (gainPending || remotePending || gainProblem || !gainAction) return;
+    const gains = Object.fromEntries(["kp", "ki", "kd"].map(key => [key, container.querySelector(`[data-pid-gain="${key}"]`).value.trim()]));
+    if (!Object.values(gains).every(value => value !== "" && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 10)) {
+      gainNotice = "Escribe tres ganancias finitas entre 0 y 10; cero desactiva solo esa acción."; renderGainEditor(); return;
+    }
+    const wheel = selectedWheel;
+    gainPending = true; gainNotice = `${wheel.toUpperCase()}: enviando; esperando aceptación y lectura de las ganancias reales.`; renderGainEditor();
+    try { await gainAction(wheel, Object.fromEntries(Object.entries(gains).map(([key, value]) => [key, Number(value)]))); gainDirty = false; gainNotice = `${wheel.toUpperCase()}: ganancias confirmadas por el carrito y por telemetría; almacenadas en RAM hasta reiniciar el STM32.`; }
+    catch (error) { gainNotice = error.message; }
+    finally { gainPending = false; renderGainEditor(); }
+  });
+  for (const button of container.querySelectorAll("[data-pid-section]")) button.addEventListener("click", () => {
+    const autonomy = button.dataset.pidSection === "autonomy";
+    container.querySelector(".pid-shell").dataset.section = autonomy ? "autonomy" : "pid";
+    for (const item of container.querySelectorAll("[data-pid-section]")) item.setAttribute("aria-pressed", String(item === button));
+    for (const selector of [".pid-gain-editor", ".pid-table-wrap", ".pid-chart"]) container.querySelector(selector).hidden = autonomy;
+    container.querySelector("[data-pid-autonomy]").hidden = !autonomy; queueDraw();
+  });
   clearPidView();
+  return { autonomyContainer: container.querySelector("[data-pid-autonomy]"),
+    setRemoteState({ problem = null, pending = false } = {}) { gainProblem = problem; remotePending = pending; renderGainEditor(); } };
+}
+
+function renderGainEditor() {
+  if (!root) return;
+  root.querySelector("[data-pid-edit-wheel]").textContent = selectedWheel.toUpperCase();
+  for (const key of ["kp", "ki", "kd"]) {
+    const input = root.querySelector(`[data-pid-gain="${key}"]`); if (!input) continue;
+    input.disabled = gainPending || remotePending || Boolean(gainProblem);
+    if (!gainDirty) input.value = numeric(latestFrame?.readings[selectedWheel]?.[key]) ? String(latestFrame.readings[selectedWheel][key]) : "";
+  }
+  const apply = root.querySelector("[data-pid-apply]");
+  apply.disabled = gainPending || remotePending || Boolean(gainProblem) || !gainAction || !latestFrame;
+  apply.title = gainProblem || "Se confirmará con ACK y ganancias devueltas por telemetría.";
+  root.querySelector("[data-pid-gain-status]").textContent = gainProblem || gainNotice;
 }
 
 export function updatePidView(frame, now = performance.now()) {
   if (!root || !frame?.readings || !numeric(now)) return;
   setRearGroup(Array.isArray(frame.groups) && frame.groups.join(",") === "0,1,2,2");
+  latestFrame = frame;
   const readings = {};
   for (const wheel of wheels) {
     const reading = frame.readings[wheel] ?? {};
@@ -322,10 +381,12 @@ export function updatePidView(frame, now = performance.now()) {
     ? `Actualizado · reloj del STM32 ${number.format(frame.time / 1000)} s`
     : "Telemetría PID recibida";
   queueDraw();
+  renderGainEditor();
 }
 
 export function clearPidView() {
   chartHistory = [];
+  latestFrame = null;
   if (!root) return;
   setRearGroup(false);
   for (const row of Object.values(tableRows)) {
@@ -334,4 +395,5 @@ export function clearPidView() {
   }
   root.querySelector("[data-pid-status]").textContent = "Sin telemetría PID";
   queueDraw();
+  renderGainEditor();
 }

@@ -8,6 +8,8 @@ import { NavigationRecorder, validatePose } from "../public/navigation.js";
 import * as imuProtocol from "../public/imu.js";
 import * as espNowProtocol from "../public/espnow.js";
 import * as lidarProtocol from "../public/lidar.js";
+import * as remoteProtocol from "../public/remote-control.js";
+import { AutonomyRun } from "../public/autonomy-ui.js";
 import { createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView } from "../public/waypoints.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
@@ -55,7 +57,9 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
   const timers = new Map();
   const setTimer = (callback, delay = 0) => { const id = nextTimer++; timers.set(id, { callback, due: clock.now + delay }); return id; };
   const dependencies = {
-    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView, directWifiUrl, wirelessManualCaption, parseWirelessSnapshot,
+    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, ...remoteProtocol, AutonomyRun,
+    mountAutonomyView() { return { render() {} }; },
+    createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView, directWifiUrl, wirelessManualCaption, parseWirelessSnapshot,
     mountLidarView() { return { render(view, range) { captures.lidar = { view, range }; } }; },
     mountMappingView() { return {
       render(now) { captures.mappingRenderedAt = now; },
@@ -136,7 +140,7 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
     prepareDisplayedReferenceZero(...args) { const plan = super.prepareDisplayedReferenceZero(...args); return plan.ok ? { ...plan, commit: () => false } : plan; }
   };
   const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
-    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
+    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, remoteClient, autonomyRun, applyPidGains, sendRemoteConfiguration, writeRemoteCommand, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
   const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
   const advanceTo = now => {
     for (;;) {
@@ -171,6 +175,30 @@ test("actual app only writes bounded LiDAR commands on a fresh direct diagnostic
   h.api.setMode("esp32"); await h.api.sendLidarCommand("live"); assert.equal(writes.length, 2);
   h.api.setMode("demo"); await h.api.sendLidarCommand("live"); assert.equal(writes.length, 2);
   h.api.setMode("idle"); await h.api.sendLidarCommand("stop"); assert.equal(writes.length, 2);
+});
+
+test("actual app sends gain C1 only through the current ESP-NOW USB receiver and confirms accepted A1 plus fresh PID readback", async () => {
+  const h = harness(), writes = [];
+  const port = { writable: { getWriter() { return { async write(bytes) { writes.push(new TextDecoder().decode(bytes)); }, releaseLock() {} }; } } };
+  h.api.prepareLidarPort(port);
+  await assert.rejects(h.api.applyPidGains("lf", { kp:.003, ki:.02, kd:.001 }), /ESP-NOW/);
+  const accept = h.api.createSerialReceiver();
+  const envelope = (sequence, time, gains = null, remote_ack = null) => {
+    const value = { schema:1, session:42, sequence, age_ms:0, lines:lines(time), boot:{esp_session:42,stm_boot_id:91},
+      manual:{ connected:false, ble_guard:true, permission:0, stm_state:0, faults:0, valid:15, reason:1, ack_age:0 }, remote_ack };
+    if (gains) value.lines[2] = `pid t=${time} ref_milli=0,0,0,0 ramp_milli=0,0,0,0 kp_bits=${Array(4).fill(remoteProtocol.float32Bits(gains.kp)).join(",")} ki_bits=${Array(4).fill(remoteProtocol.float32Bits(gains.ki)).join(",")} kd_bits=${Array(4).fill(remoteProtocol.float32Bits(gains.kd)).join(",")}`;
+    return JSON.stringify({bridge:"espnow",receiver_session:99,publication_sequence:sequence,transport_age_ms:0,snapshot:value})+"\n";
+  };
+  accept(envelope(1,1000)); assert.equal(h.api.remoteClient.problem({disarmed:true}),null);
+  h.clock.now=20; const gains={kp:.003,ki:.02,kd:.001}, pending=h.api.applyPidGains("lf",gains);
+  for(let i=0;i<5;i++) await Promise.resolve();
+  assert.equal(writes.length,1); assert.match(writes[0],/^@C1,/); assert.match(writes[0],/,1,0,\d+,\d+,\d+\*/);
+  assert.equal(h.captures.pid.readings.lf.ki,0,"gain table remains telemetry truth before acknowledgment/readback");
+  const request=[...h.api.remoteClient.pending.values()][0].command;
+  h.clock.now=100;
+  accept(envelope(2,1100,gains,{wire:remoteProtocol.remoteWire(`A1,${request.clientSession},${request.request},1,0,91,0`).trim(),age_ms:0}));
+  const result=await pending; assert.equal(result.verified,true); assert.equal(h.captures.pid.readings.lf.ki,Math.fround(.02));
+  h.api.setMode("demo"); await assert.rejects(h.api.applyPidGains("lf",gains),/ESP-NOW/); assert.equal(writes.length,1);
 });
 
 test("actual app publishes complete L1 scans separately from P1 and clears them at five seconds", () => {

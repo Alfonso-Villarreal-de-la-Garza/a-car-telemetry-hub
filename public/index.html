@@ -252,8 +252,14 @@
     .mapping-position { font-size: .67rem; color: var(--muted); }
     .mapping-position strong { color: var(--accent); font-size: 1rem; font-variant-numeric: tabular-nums; }
     .mapping-position .map-origin-label { margin-right: auto; }
+    .mapping-global-position { display: flex; align-items: center; flex-basis: 100%; min-width: 0; gap: .2rem .4rem; }
+    #map-global-state { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #map-relocalize { flex-shrink: 0; }
     .mapping-lidar-position { display: flex; align-items: center; flex-basis: 100%; min-width: 0; gap: .2rem .4rem; }
     .mapping-lidar-position strong { font-variant-numeric: tabular-nums; }
+    #lidar-view .mapping-lidar-position { font-size: .64rem; gap: .2rem .3rem; }
+    #lidar-view .mapping-lidar-position strong { font-size: .85rem; }
+    #map-lidar-position .map-origin-label, #map-lidar-quality { display: none; }
     #map-lidar-state { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #map-lidar-reference { flex-shrink: 0; padding: .2rem .4rem; }
     .mapping-stage { position: relative; min-height: 3rem; overflow: hidden; border: 1px solid var(--border); border-radius: .35rem; background: #fff; }
@@ -274,6 +280,7 @@
     #map-state { font-weight: 650; color: var(--accent); }
     #map-x[data-state="stale"], #map-y[data-state="stale"] { color: #815412; }
     #map-lidar-dx[data-state="stale"], #map-lidar-dy[data-state="stale"] { color: #815412; }
+    #map-global-x[data-state="stale"], #map-global-y[data-state="stale"], #map-global-yaw[data-state="stale"] { color: #815412; }
     .mapping-dialog { width: min(440px, calc(100% - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; padding: 1rem; border: 1px solid var(--border); border-radius: .7rem; color: inherit; background: #fff; }
     .mapping-dialog::backdrop { background: #17283d66; }
     .mapping-dialog h2 { margin-bottom: .6rem; }

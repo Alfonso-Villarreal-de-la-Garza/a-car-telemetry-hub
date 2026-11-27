@@ -1,0 +1,162 @@
+export const REMOTE_OP = Object.freeze({ PID: 1, START: 2, STOP: 3, HEARTBEAT: 4, IMU_CALIBRATE: 5, NAV_ZERO: 6 });
+export const REMOTE_MAX_AGE_MS = 600;
+export const REMOTE_GAIN_MAX = 10;
+const uint32 = value => Number.isInteger(value) && !Object.is(value, -0) && value >= 0 && value <= 0xffffffff;
+const newer = (value, previous) => value !== previous && ((value - previous) >>> 0) < 0x80000000;
+const wheelNames = ["lf", "rf", "lb", "rb"];
+export function crc16Ccitt(text) {
+  let crc = 0xffff;
+  for (const character of text) {
+    crc ^= character.charCodeAt(0) << 8;
+    for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ (crc & 0x8000 ? 0x1021 : 0)) & 0xffff;
+  }
+  return crc;
+}
+export function remoteWire(body) { return `@${body}*${crc16Ccitt(body).toString(16).toUpperCase().padStart(4, "0")}\n`; }
+export function decodeRemoteWire(line, prefix, fields, limit = 256) {
+  if (typeof line !== "string" || line.length > limit || /[^\x20-\x7e\r\n]/.test(line)) return null;
+  const match = /^@([^*\r\n]+)\*([a-fA-F0-9]{4})(?:\r?\n)?$/.exec(line);
+  if (!match || crc16Ccitt(match[1]) !== Number.parseInt(match[2], 16)) return null;
+  const values = match[1].split(",");
+  if (values.length !== fields + 1 || values.shift() !== prefix || !values.every(value => /^-?\d+$/.test(value))) return null;
+  const numbers = values.map(Number);
+  return numbers.every(Number.isSafeInteger) ? numbers : null;
+}
+export function float32Bits(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > REMOTE_GAIN_MAX) throw new RangeError("Ganancias provisionales: usa valores entre 0 y 10.");
+  const data = new DataView(new ArrayBuffer(4));
+  data.setFloat32(0, value, true);
+  return data.getUint32(0, true);
+}
+export function bitsFloat32(value) {
+  if (!uint32(value)) return null;
+  const data = new DataView(new ArrayBuffer(4)); data.setUint32(0, value, true);
+  const result = data.getFloat32(0, true); return Number.isFinite(result) ? result : null;
+}
+export function encodeRemoteCommand(value) {
+  const fields = [value.clientSession, value.request, value.carSession, value.bootId, value.telemetrySequence,
+    value.op, value.wheel ?? 0, value.a ?? 0, value.b ?? 0, value.c ?? 0];
+  if (!fields.every(uint32) || fields.slice(0, 4).some(number => number === 0) || ![1, 2, 3, 4, 5, 6].includes(value.op) ||
+      fields[6] > 3 || (value.op !== REMOTE_OP.PID && fields[6] !== 0)) throw new TypeError("Comando remoto no válido.");
+  const line = remoteWire(`C1,${fields.join(",")}`);
+  if (line.length > 192) throw new RangeError("Comando remoto demasiado largo.");
+  return line;
+}
+export function parseRemoteAck(line) {
+  const value = decodeRemoteWire(line, "A1", 6, 160);
+  if (!value || !value.every(uint32) || !value[0] || !value[1] || value[2] < 1 || value[2] > 6) return null;
+  const [clientSession, request, op, status, bootId, detail] = value;
+  return { clientSession, request, op, status, bootId, detail };
+}
+export function remoteContextProblem(context, now, { disarmed = false } = {}) {
+  if (!context || context.source !== "espnow" || context.connected !== true) return "Conecta el receptor ESP-NOW por USB.";
+  if (![context.carSession, context.bootId].every(value => uint32(value) && value !== 0) || !uint32(context.telemetrySequence))
+    return "Espera la identificación del carrito y del STM32.";
+  const age = context.ageMs + now - context.receivedAt;
+  if (!Number.isFinite(now) || !Number.isFinite(age) || age < 0 || age >= REMOTE_MAX_AGE_MS) return "Espera telemetría nueva de menos de 600 ms.";
+  const control = context.control;
+  if (!control || control.faults !== 0 || control.valid !== 15) return "Espera las cuatro ruedas válidas y sin fallas.";
+  if (disarmed && (control.state !== 0 || !wheelNames.every(wheel => Math.abs(control.readings?.[wheel]?.rpm ?? Infinity) <= 2 && control.readings[wheel].dutyMilli === 0)))
+    return "Detén y desarma el carrito antes de cambiar esta configuración.";
+  return null;
+}
+
+// Session-bound commands never renew telemetry freshness. Gain changes finish
+// only after both an accepted A1 and a later PID telemetry readback agree.
+export class RemoteCommandClient {
+  constructor({ write, clock = () => performance.now(), clientSession, onChange = () => {},
+    setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout } = {}) {
+    if (typeof write !== "function") throw new TypeError("Se necesita un transporte de escritura.");
+    this.write = write; this.clock = clock; this.onChange = onChange;
+    // Invoke injected browser timers as functions, not as methods of this client.
+    this.setTimeout = (callback, delay) => setTimeoutImpl(callback, delay);
+    this.clearTimeout = id => clearTimeoutImpl(id);
+    this.clientSession = clientSession ?? (((globalThis.crypto?.getRandomValues?.(new Uint32Array(1))[0] || Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1);
+    if (!uint32(this.clientSession) || !this.clientSession) throw new TypeError("Sesión local no válida.");
+    this.requestNumber = 0; this.context = null; this.pending = new Map(); this.retiredBindings = []; this.heartbeatBinding = null;
+  }
+  setContext(value) {
+    const before = this.context;
+    if (!value) { this.cancel("Puerto o sesión desconectados."); this.context = null; this.onChange(); return; }
+    const key = `${value.carSession}:${value.bootId}`;
+    if (this.retiredBindings.includes(key)) return;
+    if (before && (before.carSession !== value.carSession || before.bootId !== value.bootId)) {
+      this.retiredBindings.push(`${before.carSession}:${before.bootId}`); this.retiredBindings = this.retiredBindings.slice(-8);
+      this.cancel("Cambió el arranque del carrito; vuelve a iniciar manualmente.");
+    }
+    if (before && before.carSession === value.carSession && before.bootId === value.bootId &&
+        !newer(value.telemetrySequence, before.telemetrySequence)) return;
+    this.context = { ...value }; this.onChange();
+  }
+  problem(options) {
+    if (options?.disarmed && this.heartbeatBinding) return "Detén la prueba autónoma antes de cambiar la configuración.";
+    return remoteContextProblem(this.context, this.clock(), options);
+  }
+  ownsHeartbeat() {
+    return this.heartbeatBinding !== null && this.context?.connected === true && this.context?.source === "espnow" &&
+      this.context.carSession === this.heartbeatBinding.carSession && this.context.bootId === this.heartbeatBinding.bootId;
+  }
+  releaseHeartbeat() { this.heartbeatBinding = null; }
+  async request(op, { wheel = 0, a = 0, b = 0, c = 0, gains = null } = {}, { track = true } = {}) {
+    const context = this.context;
+    const problem = op === REMOTE_OP.STOP ? (!context?.connected || context.source !== "espnow" ? "No hay conexión USB para enviar STOP." : null)
+      : op === REMOTE_OP.HEARTBEAT ? (!this.ownsHeartbeat() ? "No existe una prueba propia de esta sesión para supervisar." : null)
+      : this.problem({ disarmed: [REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.NAV_ZERO].includes(op) });
+    if (problem) throw new Error(problem);
+    if (track && this.pending.size && op !== REMOTE_OP.STOP) throw new Error("Espera la confirmación de la orden anterior.");
+    if (gains) { [a, b, c] = [gains.kp, gains.ki, gains.kd].map(float32Bits); }
+    const request = this.requestNumber = (this.requestNumber + 1) >>> 0 || 1;
+    const command = { clientSession: this.clientSession, request, carSession: context.carSession,
+      bootId: context.bootId, telemetrySequence: context.telemetrySequence, op, wheel, a, b, c };
+    const wire = encodeRemoteCommand(command);
+    if (op === REMOTE_OP.START) this.heartbeatBinding = { carSession: context.carSession, bootId: context.bootId, request };
+    if (op === REMOTE_OP.STOP) this.releaseHeartbeat();
+    let promise, entry;
+    if (track) {
+      promise = new Promise((resolve, reject) => {
+        entry = { command, resolve, reject, sentAt: this.clock(), ack: null, readback: false,
+          gains: gains ? { kp: bitsFloat32(a), ki: bitsFloat32(b), kd: bitsFloat32(c) } : null };
+        entry.timer = this.setTimeout(() => this.finish(request, new Error(entry.ack && gains
+          ? "El carrito aceptó la orden, pero falta confirmar las ganancias por telemetría." : "No llegó confirmación del carrito; no se repite la orden.")), 2500);
+        this.pending.set(request, entry);
+      });
+      // Attach a handler before asynchronous serial writes can reject.
+      promise.catch(() => {});
+    }
+    this.onChange();
+    try { await this.write(wire, { ...command, sentAt: this.clock() }); }
+    catch (error) { if (op === REMOTE_OP.START) this.releaseHeartbeat(); if (track) this.finish(request, error); else throw error; }
+    return track ? promise : { sent: true, request };
+  }
+  finish(request, error = null) {
+    const entry = this.pending.get(request); if (!entry) return;
+    this.pending.delete(request); this.clearTimeout(entry.timer);
+    if (error && entry.command.op === REMOTE_OP.START && this.heartbeatBinding?.request === request) this.releaseHeartbeat();
+    if (error) entry.reject(error); else entry.resolve({ ...entry.ack, verified: Boolean(entry.gains) });
+    this.onChange();
+  }
+  acceptAck(line, ageMs = 0) {
+    const ack = parseRemoteAck(line), now = this.clock();
+    if (!ack || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= 1000 || ack.clientSession !== this.clientSession) return false;
+    const entry = this.pending.get(ack.request);
+    if (!entry || ack.op !== entry.command.op || ack.bootId !== entry.command.bootId || now < entry.sentAt) return false;
+    if (ack.status !== 0) { this.finish(ack.request, new Error(`Orden rechazada por el carrito: estado ${ack.status}, detalle ${ack.detail}.`)); return true; }
+    entry.ack = ack;
+    if (!entry.gains || entry.readback) this.finish(ack.request);
+    else this.onChange();
+    return true;
+  }
+  acceptPid(frame, ageMs = 0) {
+    if (!frame?.readings || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= REMOTE_MAX_AGE_MS || this.problem()) return;
+    for (const [request, entry] of this.pending) {
+      if (!entry.gains || this.clock() - ageMs < entry.sentAt) continue;
+      const actual = frame.readings[wheelNames[entry.command.wheel]];
+      entry.readback = actual && ["kp", "ki", "kd"].every(key => Number.isFinite(actual[key]) && actual[key] >= 0 && actual[key] <= REMOTE_GAIN_MAX && float32Bits(actual[key]) === float32Bits(entry.gains[key]));
+      if (entry.ack && entry.readback) this.finish(request);
+    }
+  }
+  cancel(message = "Orden cancelada; no se reinicia automáticamente.") {
+    this.releaseHeartbeat();
+    for (const request of [...this.pending.keys()]) this.finish(request, new Error(message));
+  }
+}

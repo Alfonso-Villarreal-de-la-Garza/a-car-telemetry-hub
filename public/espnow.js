@@ -30,6 +30,7 @@ export function parseEspNowEnvelope(line) {
 export function startEspNowTelemetry({
   onSnapshot, onWaiting, onDiagnostic = () => {}, onNavigation = () => {}, onImu = () => {},
   onNetwork = () => {}, onManual = () => {}, onTransport = () => {}, onReset = () => {},
+  onRemoteContext = () => {}, onRemoteAck = () => {}, onAutonomy = () => {},
   clock = () => performance.now(), setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
 } = {}) {
   const tracker = new WirelessSnapshotTracker();
@@ -62,6 +63,9 @@ export function startEspNowTelemetry({
     sequence = envelope.publicationSequence;
     publicationSnapshot = serialized;
     const result = tracker.accept(value, now, envelope.transportAgeMs);
+    if (result.kind === "fresh") onRemoteContext(result.snapshot, {
+      ageMs: result.snapshot.ageMs + envelope.transportAgeMs, receivedAt: now, receiverSession,
+    });
     if (distinct && envelope.transportAgeMs < 1000) {
       const diagnostic = value.diagnostic === undefined ? null : parseDiagnostic(value.diagnostic);
       if (diagnostic) onDiagnostic(diagnostic, value.boot ?? null, envelope.transportAgeMs);
@@ -70,6 +74,12 @@ export function startEspNowTelemetry({
       if (value.navigation && typeof value.navigation === "object" && !Array.isArray(value.navigation))
         onNavigation(value.navigation, envelope.transportAgeMs);
       if (value.imu !== undefined) onImu(value.imu, envelope.transportAgeMs);
+      const ack = value.remote_ack;
+      if (ack && typeof ack === "object" && !Array.isArray(ack) && typeof ack.wire === "string" && ack.wire.length <= 160 && uint32(ack.age_ms))
+        onRemoteAck(ack.wire, ack.age_ms + envelope.transportAgeMs);
+      const autonomy = value.navigation?.autonomy;
+      if (autonomy && typeof autonomy === "object" && !Array.isArray(autonomy) && typeof autonomy.wire === "string" && autonomy.wire.length <= 256 && uint32(autonomy.age_ms))
+        onAutonomy(autonomy.wire, autonomy.age_ms + envelope.transportAgeMs);
       if (value.network && typeof value.network === "object" && !Array.isArray(value.network)) onNetwork(value.network);
     }
     if (result.kind === "fresh") {

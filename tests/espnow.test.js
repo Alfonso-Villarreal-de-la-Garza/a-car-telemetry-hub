@@ -6,6 +6,7 @@ import { lineReader } from "../public/telemetry.js";
 import { ImuTracker } from "../public/imu.js";
 import { NavigationRecorder } from "../public/navigation.js";
 import { parseDiagnosticFrame } from "../public/diagnostics.js";
+import { remoteWire } from "../public/remote-control.js";
 
 const fixture = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8").trimEnd().split(/\r?\n/);
 const diagnostic = { ...parseDiagnosticFrame(fixture("diagnostic_wire.txt")[0]), age_ms: 100 };
@@ -90,6 +91,23 @@ test("receiver residence contributes to wheel, navigation, IMU and diagnostic fr
   assert.equal(h.seen.waiting.length, 0);
   h.advance(900); assert.match(h.seen.waiting.at(-1), /ESP-NOW.*sin datos recientes/);
   h.bridge.stop();
+});
+
+test("ESP-NOW remote context precedes bounded ACK/N1 callbacks, whose ages and sequences cannot be renewed by replay", () => {
+  let now = 100;
+  const seen = [];
+  const bridge = startEspNowTelemetry({ clock: () => now, setTimeoutImpl: () => 1, clearTimeoutImpl() {},
+    onRemoteContext(value, timing) { seen.push(["context", value.session, value.boot.stm_boot_id, timing.ageMs, timing.receivedAt]); },
+    onRemoteAck(value, age) { seen.push(["ack", value, age]); }, onAutonomy(value, age) { seen.push(["autonomy", value, age]); } });
+  const ack = remoteWire("A1,7,1,1,0,91,0").trim(), autonomy = remoteWire("N1,91,1,1,1000,0,0,63,0,0,0,1000,0,0,0,0,0,1000").trim();
+  const value = snapshot({ remote_ack: { wire: ack, age_ms: 10 }, navigation: { autonomy: { wire: autonomy, age_ms: 20 } } });
+  assert.equal(bridge.acceptLine(wire(value)).kind, "fresh");
+  assert.deepEqual(seen, [["context",42,91,150,100],["ack",ack,60],["autonomy",autonomy,70]]);
+  now = 300; assert.equal(bridge.acceptLine(wire(value)).kind, "same"); assert.equal(seen.length, 3);
+  bridge.acceptLine(wire(snapshot({ sequence: 8, remote_ack: { wire: "x".repeat(161), age_ms: 0 }, navigation: { autonomy: { wire: autonomy, age_ms: -1 } } })));
+  assert.equal(seen.length, 4); assert.equal(seen.at(-1)[0], "context");
+  bridge.acceptLine(wire(snapshot({ sequence: 9, age_ms: 1000, remote_ack: null, navigation: { autonomy: null } })));
+  assert.equal(seen.length, 4, "expired wheel snapshot cannot become a command context"); bridge.stop();
 });
 
 test("duplicate, malformed, old and stale packets cannot renew any callbacks or deadlines", () => {
