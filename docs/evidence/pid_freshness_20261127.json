@@ -1,6 +1,6 @@
 {
   "date": "2026-11-27",
-  "status": "software_verified_live_reconnect_pending",
+  "status": "software_and_live_gui_checks_passed",
   "tests": {
     "node_total": 254,
     "passed": 254,
@@ -35,8 +35,25 @@
   },
   "live_validation": {
     "panel_reloaded": true,
-    "receiver_reconnect": "pending user selection",
-    "imu_calibration": "pending",
-    "one_meter_ground_trial": "not performed"
+    "receiver_reconnect": "COM9 connected; real ESP-NOW telemetry visible",
+    "imu_calibration": "Accepted via GUI; calibrated/recent/valid fused position observed (provisional mounting)",
+    "one_meter_ground_trial": "Not started: Xbox RB/centered-stick authorization not observed; user requested gain proposal",
+    "navigation_zero": "Accepted via GUI",
+    "no_scroll": {
+      "viewport_width": 1422,
+      "viewport_height": 729,
+      "document_width": 1422,
+      "document_height": 729
+    },
+    "pid_stability_observation": "Six live samples across fresh/held transitions: all four measured values remained visible; gain draft persisted.",
+    "screenshot_sha256": "20d8ed723969fd008763e369173a901ee05c31be63d527695fe0241cf0e178c1",
+    "gain_proposal": {
+      "kp": 0.002,
+      "ki": 0.003,
+      "kd": 0.0,
+      "applied_to_mcu": false,
+      "gui_draft_wheel": "LF",
+      "status": "Provisional initial proposal, not tuned or validated in a new speed response test"
+    }
   }
 }
