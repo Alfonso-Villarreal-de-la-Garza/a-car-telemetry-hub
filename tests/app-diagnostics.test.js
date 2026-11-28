@@ -26,7 +26,8 @@ const lines = time => [
 // Only imports/graphics/transports are injected; application logic is unchanged.
 function harness({ navigation = null, waypoint = null, imuCommitRejected = false } = {}) {
   const elements = new Map();
-  const captures = { blob: null, wireless: null, stops: 0, navigation: [], pid: null, pidClears: 0 };
+  const captures = { blob: null, wireless: null, stops: 0, navigation: [], pid: null, pidClears: 0,
+    pidUpdates: 0, pidPresentation: null, pidRemote: null };
   const clock = { now: 0 };
   class Element {
     textContent = ""; value = ""; disabled = false; hidden = false; open = false;
@@ -69,8 +70,12 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
       setPose(pose, now, options) { captures.mappingPose = { pose, now, options }; },
       acceptScan(scan, now, options) { (captures.mappingScans ||= []).push({ scan, now, options }); },
     }; },
-    mountPidView() {}, updatePidView(frame) { captures.pid = frame; },
-    clearPidView() { captures.pid = null; captures.pidClears++; },
+    mountPidView() { return {
+      setPresentationState(value) { captures.pidPresentation = value; },
+      setRemoteState(value) { captures.pidRemote = value; },
+    }; },
+    updatePidView(frame) { captures.pid = frame; captures.pidUpdates++; },
+    clearPidView() { captures.pid = null; captures.pidPresentation = null; captures.pidClears++; },
     mountWaypointEditor() {
       let presentationCleared = false;
       const displayedSample = (now = clock.now) => {
@@ -199,6 +204,63 @@ test("actual app sends gain C1 only through the current ESP-NOW USB receiver and
   accept(envelope(2,1100,gains,{wire:remoteProtocol.remoteWire(`A1,${request.clientSession},${request.request},1,0,91,0`).trim(),age_ms:0}));
   const result=await pending; assert.equal(result.verified,true); assert.equal(h.captures.pid.readings.lf.ki,Math.fround(.02));
   h.api.setMode("demo"); await assert.rejects(h.api.applyPidGains("lf",gains),/ESP-NOW/); assert.equal(writes.length,1);
+});
+
+function pidEnvelope(sequence, { time = 1000 + sequence * 200, age = 0, transportAge = 0, session = 42, bootId = 91 } = {}) {
+  return JSON.stringify({ bridge: "espnow", receiver_session: 99, publication_sequence: sequence, transport_age_ms: transportAge,
+    snapshot: { schema: 1, session, sequence, age_ms: age, lines: lines(time), boot: { esp_session: session, stm_boot_id: bootId },
+      manual: { connected: false, ble_guard: true, permission: 0, stm_state: 0, faults: 0, valid: 15, reason: 1, ack_age: 0 } } }) + "\n";
+}
+
+test("ESP-NOW PID presentation holds through waiting for exactly five source-aged seconds without reviving duplicates", () => {
+  const h = harness(); h.api.prepareLidarPort({}); const receive = h.api.createSerialReceiver();
+  receive(pidEnvelope(1, { time: 1000, age: 300, transportAge: 300 }));
+  const frame = h.captures.pid, updates = h.captures.pidUpdates;
+  assert.ok(frame); assert.deepEqual(h.captures.pidPresentation, { held: true, ageMs: 600 });
+  h.advanceTo(1000);
+  assert.equal(h.captures.pid, frame, "wheel watchdog cannot erase the PID presentation");
+  h.advanceTo(3000); h.api.renderRemoteControls();
+  assert.equal(h.captures.pid, frame); assert.deepEqual(h.captures.pidPresentation, { held: true, ageMs: 3600 });
+  receive(pidEnvelope(2, { time: 1000 }));
+  assert.equal(h.captures.pidUpdates, updates, "new transport publication with the same PID source time is not a new measurement");
+  h.advanceTo(4399); assert.equal(h.captures.pid, frame);
+  h.advanceTo(4400); assert.equal(h.captures.pid, null, "expiry includes the original 600 ms source age");
+  receive(pidEnvelope(3, { time: 1000 }));
+  assert.equal(h.captures.pid, null, "expired repeated source data cannot revive the table or chart");
+  receive(pidEnvelope(4, { time: 1200 }));
+  assert.ok(h.captures.pid); assert.equal(h.captures.pidPresentation.held, false);
+});
+
+test("PID retained display waits for a fresh configuration context without sending stale gains, then expires the request", async () => {
+  const h = harness(), writes = [];
+  const port = { writable: { getWriter() { return { async write(bytes) { writes.push(bytes); }, releaseLock() {} }; } } };
+  h.api.prepareLidarPort(port); const receive = h.api.createSerialReceiver();
+  receive(pidEnvelope(1));
+  assert.equal(h.api.remoteClient.problem({ disarmed: true }), null);
+  h.advanceTo(600); h.api.renderRemoteControls();
+  assert.ok(h.captures.pid); assert.equal(h.captures.pidPresentation.held, true);
+  assert.match(h.captures.pidRemote.problem, /600 ms/);
+  const pending = h.api.applyPidGains("lf", { kp: .002, ki: 0, kd: 0 });
+  assert.equal(writes.length, 0);
+  assert.equal(h.api.remoteClient.busy, true);
+  h.advanceTo(2099); assert.equal(writes.length, 0);
+  h.advanceTo(2100);
+  await assert.rejects(pending, /No llegó telemetría reciente/);
+  assert.equal(writes.length, 0); assert.equal(h.api.remoteClient.busy, false);
+  h.api.clearReadings(); assert.equal(h.captures.pid, null);
+  receive(pidEnvelope(2)); assert.ok(h.captures.pid);
+  h.api.setMode("idle"); assert.equal(h.captures.pid, null);
+});
+
+test("PID display hard clears session and boot changes even when the new source report time is unchanged", () => {
+  const h = harness(); h.api.prepareLidarPort({}); const receive = h.api.createSerialReceiver();
+  receive(pidEnvelope(1, { time: 1000 }));
+  const first = h.captures.pid, clears = h.captures.pidClears;
+  receive(pidEnvelope(2, { time: 1000, bootId: 92 }));
+  assert.notEqual(h.captures.pid, first); assert.ok(h.captures.pidClears > clears);
+  const second = h.captures.pid, secondClears = h.captures.pidClears;
+  receive(pidEnvelope(3, { time: 1000, bootId: 92, session: 43 }));
+  assert.notEqual(h.captures.pid, second); assert.ok(h.captures.pidClears > secondClears);
 });
 
 test("actual app reports fresh autonomous N1 instead of disarmed manual intent, preserves guards/faults and stops claiming autonomy at expiry", () => {
@@ -527,7 +589,7 @@ test("actual GUI receives navigation drop metadata from fragmented STM USB CRLF 
   assert.equal(h.get("diagnostic-current-state").textContent.includes("Sin telemetría reciente"), true);
 });
 
-test("real wireless freshness keeps GUI wheel and PID data through transient responses then clears them at expiry", async () => {
+test("real wireless freshness expires wheels independently while retaining source-aged PID for five seconds", async () => {
   const h = harness(); h.api.connectEsp32();
   const tasks = new Map(); let nextTimer = 1, socket;
   class Socket {
@@ -552,7 +614,7 @@ test("real wireless freshness keeps GUI wheel and PID data through transient res
     }
     h.clock.now = now;
   };
-  const packet = (sequence, age_ms = 100) => ({ schema: 1, session: 42, sequence, age_ms, lines: lines(1000),
+  const packet = (sequence, age_ms = 100) => ({ schema: 1, session: 42, sequence, age_ms, lines: lines(1000 + sequence * 200),
     manual: { connected: false, ble_guard: false, permission: 0, stm_state: 0, faults: 0, valid: 15, reason: 0, ack_age: 10 } });
   const trialStartedAt = h.clock.now;
   for (let index = 0; index < 10; ++index) {
@@ -575,10 +637,14 @@ test("real wireless freshness keeps GUI wheel and PID data through transient res
   assert.equal(h.captures.pidClears, clears);
   await advanceFromLive(900);
   assert.deepEqual(values(), ["—", "—", "—"]);
+  assert.equal(h.captures.pid, pid);
+  assert.equal(h.captures.pidPresentation.held, true);
+  await advanceFromLive(4899);
+  h.api.renderRemoteControls();
+  assert.equal(h.captures.pid, pid);
+  await advanceFromLive(4900);
+  h.api.renderRemoteControls();
   assert.equal(h.captures.pid, null);
-  socket.message(packet(8, 0));
-  assert.deepEqual(values(), before);
-  assert.ok(h.captures.pid);
   connection.stop();
   assert.equal(tasks.size, 0);
 });

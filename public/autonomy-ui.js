@@ -4,6 +4,14 @@ const signed32 = value => Number.isInteger(value) && value >= -2147483648 && val
 const newer = (value, previous) => value !== previous && ((value - previous) >>> 0) < 0x80000000;
 export const AUTONOMY_STATES = ["En espera", "Recorriendo 1 m", "Recorrido completado", "Detenido", "Falla"];
 export const AUTONOMY_REASONS = ["Sin incidencia", "Parada solicitada", "Configuración", "Temporización", "Encoder", "IMU", "Supervisión Xbox", "Heartbeat vencido", "Tiempo agotado", "Desviación", "Sin avance"];
+export const AUTONOMY_PRESENTATION_MS = 5000;
+const readinessChecks = [
+  [2, "IMU calibrada"], [4, "IMU reciente"], [1, "Posición fusionada"],
+  [8, "Carrito quieto"], [16, "RB mantenido y palanca centrada"],
+];
+export function autonomyRequirements(record) {
+  return readinessChecks.map(([flag, label]) => ({ label, ready: Boolean(record && record.flags & flag) }));
+}
 const keys = ["bootId", "frameSequence", "sequence", "timeMs", "state", "reason", "flags", "xMm", "yMm", "headingMdeg", "goalMm", "progressMm", "lateralMm", "headingErrorMdeg", "leftRpmMilli", "rightRpmMilli", "remainingMm"];
 export function parseAutonomyFrame(line) {
   const fields = decodeRemoteWire(line, "N1", keys.length, 256);
@@ -26,16 +34,25 @@ export class AutonomyRun {
     this.rows = []; this.pid = null; this.pidReceivedAt = null; this.pidAgeMs = 0; this.hidden = false;
   }
   fresh(now = this.clock()) { return this.record !== null && this.expiresAt !== null && now < this.expiresAt; }
+  presentation(now = this.clock()) {
+    const ageMs = this.receivedAt === null ? Infinity : now - this.receivedAt;
+    if (!this.record || this.record.bootId !== this.remote.context?.bootId || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= AUTONOMY_PRESENTATION_MS) return null;
+    return { record: this.record, ageMs, held: !this.fresh(now) };
+  }
   startProblem() {
     const problem = this.remote.problem({ disarmed: true });
     if (problem) return problem;
     if (this.hidden) return "Mantén esta pestaña visible para conservar la supervisión.";
-    if (this.remote.pending.size > 0) return "Espera la confirmación de la orden anterior.";
+    if (this.remote.busy || this.remote.pending.size > 0) return "Espera la confirmación de la orden anterior.";
     if (this.active || this.record?.state === 1) return "La prueba ya está activa; usa Detener.";
     if (!this.fresh()) return "Espera una pose fusionada N1 de menos de 600 ms.";
     if (this.record.state === 4) return "Corrige la falla y fija una referencia de navegación válida antes de repetir la prueba.";
     if (this.record.bootId !== this.remote.context?.bootId) return "La pose pertenece a otro arranque del STM32.";
-    if ((this.record.flags & 31) !== 31) return "Requiere fusión válida, IMU calibrada/reciente, carrito quieto y RB mantenido con palanca centrada.";
+    if (!(this.record.flags & 2)) return "Calibra la IMU con el carrito quieto y horizontal antes de iniciar.";
+    if (!(this.record.flags & 4)) return "Espera una lectura reciente de la IMU calibrada.";
+    if (!(this.record.flags & 1)) return "Falta una posición fusionada válida de encoders e IMU.";
+    if (!(this.record.flags & 8)) return "Detén el carrito antes de iniciar el recorrido.";
+    if (!(this.record.flags & 16)) return "Mantén RB con la palanca centrada y A/B sueltos; no habilites la marcha manual.";
     return null;
   }
   accept(value, ageMs = 0) {
@@ -124,6 +141,13 @@ export function mountAutonomyView(container, { run, calibrate = () => {}, zero =
   if (!container) return { render() {} };
   if (!document.getElementById("autonomy-panel-style")) { const style = document.createElement("style"); style.id = "autonomy-panel-style"; style.textContent = styles; document.head.append(style); }
   container.innerHTML = `<div class="autonomy-shell"><div class="autonomy-actions"><button type="button" data-auto-start>Recorrer 1 m</button><button type="button" data-auto-stop>Detener</button><button type="button" data-auto-cal>Calibrar IMU</button><button type="button" data-auto-zero>Cero de navegación</button><button type="button" data-auto-csv>Descargar CSV</button><span class="autonomy-state" data-auto-state>Sin N1 reciente</span></div><div class="autonomy-values">${[["x","X fusionada","m"],["y","Y fusionada","m"],["yaw","Giro fusionado","°"],["progress","Avance","m"],["remaining","Restante","m"],["lateral","Error lateral","m"],["heading","Error de giro","°"],["speed","Referencia L / R","RPM"]].map(([id,label,unit])=>`<div><small>${label}</small><strong data-auto-value="${id}">—</strong> <small style="display:inline">${unit}</small></div>`).join("")}</div><div class="autonomy-plot"><svg viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="Avance estimado en metros y referencia de un metro; no sustituye una medición con regla"><line x1="15" y1="20" x2="585" y2="20" stroke="#2463c2" stroke-dasharray="5 4"/><line x1="15" y1="105" x2="585" y2="105" stroke="#d7e1ec"/><polyline data-auto-trace fill="none" stroke="#08735d" stroke-width="2"/><text x="18" y="14" fill="#52647a" font-size="10">Referencia 1 m · avance estimado</text></svg></div><p class="autonomy-notice" data-auto-notice></p></div>`;
+  const readiness = document.createElement("div");
+  readiness.className = "autonomy-readiness";
+  readiness.innerHTML = '<p data-auto-requirements></p><p data-auto-blocker role="status" aria-live="polite"></p>';
+  container.querySelector(".autonomy-values").before(readiness);
+  const readinessStyle = document.createElement("style");
+  readinessStyle.textContent = '.autonomy-shell{grid-template-rows:auto auto auto minmax(80px,1fr) auto}.autonomy-readiness{display:grid;gap:.2rem;font-size:.72rem;color:var(--muted,#52647a)}.autonomy-readiness p{margin:0;overflow-wrap:anywhere}';
+  container.append(readinessStyle);
   const get = selector => container.querySelector(selector);
   const action = async fn => { try { await fn(); } catch (error) { run.notice = error.message; } render(); };
   get("[data-auto-start]").addEventListener("click", () => action(() => run.start()));
@@ -132,16 +156,19 @@ export function mountAutonomyView(container, { run, calibrate = () => {}, zero =
   get("[data-auto-zero]").addEventListener("click", () => action(zero));
   get("[data-auto-csv]").addEventListener("click", () => download(run.csv()));
   function render() {
-    const record = run.fresh() ? run.record : null, problem = run.startProblem();
+    const presentation = run.presentation(), record = presentation?.record ?? null, problem = run.startProblem();
     get("[data-auto-start]").disabled = Boolean(problem); get("[data-auto-start]").title = problem || "Recorrido limitado con supervisión Xbox y heartbeat.";
     get("[data-auto-stop]").disabled = !run.remote.context?.connected;
     const configProblem = run.remote.problem({ disarmed: true });
-    get("[data-auto-cal]").disabled = Boolean(configProblem) || run.active || run.remote.pending.size > 0;
-    get("[data-auto-cal]").title = configProblem || "Carrito quieto y desarmado durante toda la calibración.";
-    get("[data-auto-zero]").disabled = Boolean(configProblem) || run.active || run.remote.pending.size > 0 || !record || (record.flags & 15) !== 15;
+    const calibrationMayWait = Boolean(presentation) && run.remote.configurationMayWait();
+    get("[data-auto-cal]").disabled = (Boolean(configProblem) && !calibrationMayWait) || run.active || run.remote.busy || run.remote.pending.size > 0;
+    get("[data-auto-cal]").title = calibrationMayWait ? "Esperará hasta 1.5 s una muestra reciente; conserva el carrito quieto y desarmado." : configProblem || "Carrito quieto y desarmado durante toda la calibración.";
+    get("[data-auto-zero]").disabled = Boolean(configProblem) || run.active || run.remote.busy || run.remote.pending.size > 0 || !run.fresh() || !record || (record.flags & 15) !== 15;
     get("[data-auto-zero]").title = configProblem || "Cero del giro y de la posición fusionada del STM32; conserva las cuentas originales de los encoders. Requiere IMU válida y carrito quieto.";
     get("[data-auto-csv]").disabled = run.rows.length === 0;
-    get("[data-auto-state]").textContent = record ? `${AUTONOMY_STATES[record.state]} · ${AUTONOMY_REASONS[record.reason]}${record.flags & 1 ? "" : " · fusión no válida"}` : "Sin N1 reciente";
+    get("[data-auto-state]").textContent = record ? `${AUTONOMY_STATES[record.state]} · ${AUTONOMY_REASONS[record.reason]}${record.flags & 1 ? "" : " · fusión no válida"}${presentation.held ? ` · Última lectura ${(presentation.ageMs / 1000).toFixed(1)} s` : ""}` : "Sin N1 reciente";
+    get("[data-auto-requirements]").textContent = autonomyRequirements(record).map(check => `${check.ready ? "✓" : "○"} ${check.label}`).join(" · ");
+    get("[data-auto-blocker]").textContent = run.active ? "Recorrido en curso · conserva RB; Detener interrumpe la prueba." : problem ? `Inicio bloqueado: ${problem}` : "Listo para iniciar · recorrido de 1 m a 0.10 m/s.";
     const values = record ? { x:record.xMm/1000,y:record.yMm/1000,yaw:record.headingMdeg/1000,progress:record.progressMm/1000,remaining:record.remainingMm/1000,lateral:record.lateralMm/1000,heading:record.headingErrorMdeg/1000,speed:`${(record.leftRpmMilli/1000).toFixed(1)} / ${(record.rightRpmMilli/1000).toFixed(1)}` } : {};
     if (record && !(record.flags & 1)) for (const key of ["x", "y", "yaw"]) values[key] = null;
     for (const id of ["x","y","yaw","progress","remaining","lateral","heading","speed"]) get(`[data-auto-value="${id}"]`).textContent = typeof values[id] === "number" ? values[id].toFixed(id === "yaw" || id === "heading" ? 1 : 3) : values[id] ?? "—";

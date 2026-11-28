@@ -3,11 +3,11 @@ import { mountPidView, updatePidView, clearPidView } from "./pid.js";
 import { directWifiUrl, parseWirelessSnapshot, startWirelessTelemetry, wirelessManualCaption } from "./wireless.js";
 import { DiagnosticHistory, diagnosticCaption, diagnosticWheelNames, parseDiagnostic, parseDiagnosticFrame } from "./diagnostics.js";
 import { createViewReference, mountWaypointEditor, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView } from "./waypoints.js";
-import { ImuTracker } from "./imu.js";
+import { ImuTracker, parseImuFrame } from "./imu.js";
 import { ESP_NOW_SERIAL_LINE_BYTES, parseEspNowEnvelope, startEspNowTelemetry } from "./espnow.js";
 import { LidarTracker, LidarCommandGate, mountLidarView } from "./lidar.js";
 import { mountMappingView } from "./mapping-ui.js";
-import { RemoteCommandClient, REMOTE_OP } from "./remote-control.js";
+import { RemoteCommandClient, REMOTE_MAX_AGE_MS, REMOTE_OP } from "./remote-control.js";
 import { AutonomyRun, mountAutonomyView } from "./autonomy-ui.js";
 
 const pidView = mountPidView(document.getElementById("pid-view"), { onApplyGains: applyPidGains });
@@ -83,6 +83,7 @@ let speedPresentation = null;
 const wheelReferenceMaxAgeMs = 500;
 const sequenceNewer = (value, before) => value !== before && ((value - before) >>> 0) < 0x80000000;
 let pidTimer = null;
+let pidPresentation = null, pidSourceTime = null, pidBinding = null;
 const diagnosticHistory = new DiagnosticHistory();
 let diagnosticReceivedAt = null;
 let diagnosticObservedAt = null;
@@ -105,7 +106,9 @@ const autonomyView = mountAutonomyView(pidView?.autonomyContainer, { run: autono
   download: downloadAutonomyEvidence });
 
 function renderRemoteControls() {
-  pidView?.setRemoteState?.({ problem: remoteClient.problem({ disarmed: true }), pending: remoteClient.pending.size > 0 });
+  renderPidPresentation();
+  pidView?.setRemoteState?.({ problem: remoteClient.problem({ disarmed: true }), pending: remoteClient.busy,
+    allowWait: remoteClient.configurationMayWait() });
   autonomyView?.render();
   if (/^(?:ESP-NOW · USB · último estado recibido|Wi-Fi ·)/.test(status.textContent)) renderVehicleWirelessCaption();
 }
@@ -130,11 +133,11 @@ function renderVehicleWirelessCaption(manual = null, source = null, ageMs = 0) {
 }
 
 async function applyPidGains(wheel, gains) {
-  return remoteClient.request(REMOTE_OP.PID, { wheel: channels.indexOf(wheel), gains });
+  return remoteClient.requestConfiguration(REMOTE_OP.PID, { wheel: channels.indexOf(wheel), gains });
 }
 
 async function sendRemoteConfiguration(op, notice) {
-  await remoteClient.request(op);
+  await remoteClient.requestConfiguration(op);
   autonomyRun.notice = notice; renderRemoteControls();
 }
 
@@ -494,6 +497,7 @@ function setStatus(message, state = "idle") {
 
 function setMode(next) {
   if (next !== mode) {
+    resetPidPresentation();
     autonomyRun.disconnect(); remoteClient.setContext(null);
     wirelessCaptionState = null;
     clearLidar();
@@ -621,7 +625,45 @@ function zeroReferences() {
 zeroReferenceButton.addEventListener("click", zeroReferences);
 setInterval(updateZeroReferenceButton, 100);
 
-function clearReadings() {
+function resetPidPresentation() {
+  clearTimeout(pidTimer); pidTimer = null;
+  pidPresentation = null; pidSourceTime = null; pidBinding = null;
+  clearPidView();
+}
+
+function bindPidIdentity(snapshot, source) {
+  const binding = `${source}:${snapshot.session ?? 0}:${snapshot.boot?.stm_boot_id ?? 0}`;
+  if (pidBinding !== null && binding !== pidBinding) resetPidPresentation();
+  pidBinding = binding;
+}
+
+function renderPidPresentation() {
+  if (!pidPresentation) return;
+  const ageMs = performance.now() - pidPresentation.receivedAt;
+  if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= PRESENTATION_MAX_AGE_MS) {
+    clearTimeout(pidTimer); pidTimer = null;
+    pidPresentation = null;
+    // Keep pidSourceTime: repeating an expired source report cannot revive it.
+    clearPidView();
+    return;
+  }
+  pidView?.setPresentationState?.({ ageMs, held: ageMs >= REMOTE_MAX_AGE_MS });
+}
+
+function acceptPidPresentation(frame) {
+  if (pidSourceTime === frame.time) return false;
+  const receivedAt = performance.now() - serialDataAgeMs;
+  if (pidSourceTime !== null && !sequenceNewer(frame.time, pidSourceTime)) resetPidPresentation();
+  pidSourceTime = frame.time;
+  pidPresentation = { receivedAt };
+  updatePidView(frame, receivedAt);
+  clearTimeout(pidTimer);
+  pidTimer = setTimeout(renderPidPresentation, Math.max(0, PRESENTATION_MAX_AGE_MS - serialDataAgeMs));
+  renderPidPresentation();
+  return true;
+}
+
+function clearReadings({ holdPid = false } = {}) {
   // Wheel telemetry and navigation have independent freshness deadlines.
   // Explicit mode changes disconnect navigation; P1 expires itself at 500 ms.
   clearTimeout(staleTimer);
@@ -629,8 +671,8 @@ function clearReadings() {
   pendingControlFrame = null;
   lastControl = null;
   diagnosticTelemetryAt = null;
-  clearTimeout(pidTimer);
-  clearPidView();
+  if (holdPid) renderPidPresentation();
+  else resetPidPresentation();
   for (const { speed, ...fields } of Object.values(displays)) {
     for (const field of Object.values(fields)) field.textContent = "—";
     speed.value = 0;
@@ -711,6 +753,10 @@ function consume(line) {
     renderLidar(); return;
   }
   if (line.startsWith("@I1,")) {
+    if (mode === "serial" && !serialBridgeActive) {
+      const record = parseImuFrame(line);
+      if (record) bindPidIdentity({ boot: { stm_boot_id: record.boot_id } }, "usb");
+    }
     consumeImu(line);
     return;
   }
@@ -752,10 +798,9 @@ function consume(line) {
         duty: measured.dutyMilli / 1000,
       });
     }
-    updatePidView(pid, performance.now() - serialDataAgeMs);
-    if (serialBridgeActive) { remoteClient.acceptPid(pid, serialDataAgeMs); autonomyRun.acceptPid(pid, serialDataAgeMs); }
-    clearTimeout(pidTimer);
-    pidTimer = setTimeout(clearPidView, Math.max(0, (serialBridgeActive ? 1000 : 2000) - serialDataAgeMs));
+    if (acceptPidPresentation(pid) && serialBridgeActive) {
+      remoteClient.acceptPid(pid, serialDataAgeMs); autonomyRun.acceptPid(pid, serialDataAgeMs);
+    }
     return;
   }
   const sensors = parseSensorFrame(line);
@@ -800,7 +845,7 @@ function consume(line) {
     : frame.time === null ? "Datos recibidos · actualiza el firmware para ver RPM" : "Recibiendo datos", "live");
   clearTimeout(staleTimer);
   staleTimer = setTimeout(() => {
-    clearReadings();
+    clearReadings({ holdPid: true });
     setStatus("Sin datos recientes", "waiting");
   }, Math.max(0, (serialBridgeActive ? 1000 : 2000) - serialDataAgeMs));
 }
@@ -809,6 +854,7 @@ function snapshotCallbacks(source) {
   const bridge = source === "espnow";
   return {
     onRemoteContext(snapshot, timing) {
+      bindPidIdentity(snapshot, source);
       const bootId = snapshot.boot?.stm_boot_id;
       remoteClient.setContext({ source, connected: mode === "serial" && serialBridgeActive,
         carSession: snapshot.session, bootId, telemetrySequence: snapshot.sequence,
@@ -823,13 +869,14 @@ function snapshotCallbacks(source) {
         resetLocalReferences(); lastWheelSnapshot = null;
         clearReadings(); clearSensors();
       }
-      serialDataAgeMs = bridge ? timing.ageMs : 0;
+      bindPidIdentity(snapshot, source);
+      serialDataAgeMs = bridge ? timing.ageMs : snapshot.ageMs ?? 0;
       try { snapshot.lines.forEach(consume); } finally { serialDataAgeMs = 0; }
       renderVehicleWirelessCaption(snapshot.manual, source, bridge ? timing.ageMs : snapshot.ageMs ?? 0);
       renderDiagnostics();
     },
     onWaiting(message) {
-      clearReadings();
+      clearReadings({ holdPid: true });
       if (!bridge) clearSensors();
       setStatus(message, "waiting");
     },

@@ -98,7 +98,9 @@ export class RemoteCommandClient {
     this.clientSession = clientSession ?? (((globalThis.crypto?.getRandomValues?.(new Uint32Array(1))[0] || Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1);
     if (!uint32(this.clientSession) || !this.clientSession) throw new TypeError("Sesión local no válida.");
     this.requestNumber = 0; this.context = null; this.pending = new Map(); this.retiredBindings = []; this.heartbeatBinding = null;
+    this.waitingConfiguration = null;
   }
+  get busy() { return this.pending.size > 0 || this.waitingConfiguration !== null; }
   setContext(value) {
     const before = this.context;
     if (!value) { this.cancel("Puerto o sesión desconectados."); this.context = null; this.onChange(); return; }
@@ -110,7 +112,7 @@ export class RemoteCommandClient {
     }
     if (before && before.carSession === value.carSession && before.bootId === value.bootId &&
         !newer(value.telemetrySequence, before.telemetrySequence)) return;
-    this.context = { ...value }; this.onChange();
+    this.context = { ...value }; this.tryPendingConfiguration(); this.onChange();
   }
   problem(options) {
     if (options?.disarmed && this.heartbeatBinding) return "Detén la prueba autónoma antes de cambiar la configuración.";
@@ -121,7 +123,65 @@ export class RemoteCommandClient {
       this.context.carSession === this.heartbeatBinding.carSession && this.context.bootId === this.heartbeatBinding.bootId;
   }
   releaseHeartbeat() { this.heartbeatBinding = null; }
+  configurationMayWait() {
+    const context = this.context, now = this.clock();
+    const age = context?.ageMs + now - context?.receivedAt;
+    return !this.heartbeatBinding && Number.isFinite(now) && Number.isFinite(context?.ageMs) &&
+      Number.isFinite(context?.receivedAt) && Number.isFinite(age) && age >= REMOTE_MAX_AGE_MS &&
+      remoteContextProblem({ ...context, ageMs: 0, receivedAt: now }, now, { disarmed: true }) === null;
+  }
+  async requestConfiguration(op, args = {}) {
+    if (![REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.NAV_ZERO].includes(op))
+      throw new TypeError("Solo se puede esperar telemetría para una orden de configuración.");
+    if (this.busy) throw new Error("Espera la confirmación de la orden anterior.");
+    const problem = this.problem({ disarmed: true });
+    if (!problem) return this.request(op, args);
+    if (!this.configurationMayWait()) throw new Error(problem);
+    const context = this.context;
+    return new Promise((resolve, reject) => {
+      const entry = { op, args: { ...args, ...(args.gains ? { gains: { ...args.gains } } : {}) },
+        carSession: context.carSession, bootId: context.bootId, deadline: this.clock() + 1500, resolve, reject };
+      this.waitingConfiguration = entry;
+      entry.timer = this.setTimeout(() => this.cancelWaitingConfiguration(
+        "No llegó telemetría reciente para configurar; vuelve a intentarlo."), 1500);
+      this.onChange();
+    });
+  }
+  cancelWaitingConfiguration(message) {
+    const entry = this.waitingConfiguration;
+    if (!entry) return;
+    this.waitingConfiguration = null; this.clearTimeout(entry.timer);
+    entry.reject(new Error(message)); this.onChange();
+  }
+  tryPendingConfiguration() {
+    const entry = this.waitingConfiguration;
+    if (!entry) return;
+    const context = this.context;
+    if (this.clock() >= entry.deadline) {
+      this.cancelWaitingConfiguration("No llegó telemetría reciente para configurar; vuelve a intentarlo."); return;
+    }
+    if (context?.carSession !== entry.carSession || context?.bootId !== entry.bootId) {
+      this.cancelWaitingConfiguration("Cambió el arranque del carrito; vuelve a iniciar manualmente."); return;
+    }
+    if (this.pending.size > 0 || this.heartbeatBinding) {
+      this.cancelWaitingConfiguration("Otra orden o prueba autónoma impide cambiar la configuración."); return;
+    }
+    const problem = this.problem({ disarmed: true });
+    if (problem) {
+      if (!this.configurationMayWait()) this.cancelWaitingConfiguration(problem);
+      return;
+    }
+    this.waitingConfiguration = null; this.clearTimeout(entry.timer);
+    // Reuse the normal live validation, ACK and PID readback path exactly once.
+    this.request(entry.op, entry.args).then(entry.resolve, entry.reject);
+  }
   async request(op, { wheel = 0, a = 0, b = 0, c = 0, gains = null } = {}, { track = true } = {}) {
+    if (this.waitingConfiguration) {
+      if (op === REMOTE_OP.STOP) this.cancelWaitingConfiguration("Parada solicitada; configuración pendiente cancelada.");
+      else if (op === REMOTE_OP.HEARTBEAT && this.ownsHeartbeat())
+        this.cancelWaitingConfiguration("La prueba autónoma impide cambiar la configuración.");
+      else throw new Error("Espera la confirmación de la orden anterior.");
+    }
     const context = this.context;
     const problem = op === REMOTE_OP.STOP ? (!context?.connected || context.source !== "espnow" ? "No hay conexión USB para enviar STOP." : null)
       : op === REMOTE_OP.HEARTBEAT ? (!this.ownsHeartbeat() ? "No existe una prueba propia de esta sesión para supervisar." : null)
@@ -180,6 +240,7 @@ export class RemoteCommandClient {
     }
   }
   cancel(message = "Orden cancelada; no se reinicia automáticamente.") {
+    this.cancelWaitingConfiguration(message);
     this.releaseHeartbeat();
     for (const request of [...this.pending.keys()]) this.finish(request, new Error(message));
   }

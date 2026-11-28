@@ -1,0 +1,42 @@
+{
+  "date": "2026-11-27",
+  "status": "software_verified_live_reconnect_pending",
+  "tests": {
+    "node_total": 254,
+    "passed": 254,
+    "failed": 0,
+    "syntax_check_passed": true
+  },
+  "presentation": {
+    "pid_hold_ms": 5000,
+    "autonomy_hold_ms": 5000,
+    "source_age_included": true,
+    "duplicates_do_not_renew": true,
+    "disconnect_or_boot_change_clears": true,
+    "held_values_do_not_authorize_motion": true
+  },
+  "configuration": {
+    "freshness_limit_ms": 600,
+    "explicit_click_wait_max_ms": 1500,
+    "operations": [
+      "PID",
+      "IMU_CALIBRATE",
+      "NAV_ZERO"
+    ],
+    "start_is_not_queued": true,
+    "same_car_and_stm_boot_required": true,
+    "stop_cancels_wait": true,
+    "pid_requires_ack_and_readback": true
+  },
+  "diagnosis": {
+    "pid_display_previously_cleared_at_ms": 1000,
+    "imu_in_previous_capture": "present and sampling, uncalibrated; N1 fusion invalid",
+    "prior_receiver_log_sha256": "f32921a7bc03feb61cf4272b078e2c21afce8fbc8541f842ffa00a5fe04c663b"
+  },
+  "live_validation": {
+    "panel_reloaded": true,
+    "receiver_reconnect": "pending user selection",
+    "imu_calibration": "pending",
+    "one_meter_ground_trial": "not performed"
+  }
+}

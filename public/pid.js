@@ -61,6 +61,8 @@ let chartHistory = [];
 let pendingDraw = false;
 let rearGrouped = false;
 let latestFrame = null, gainDirty = false, gainPending = false, remotePending = false, gainProblem = "Conecta el receptor ESP-NOW por USB.";
+let presentationHeld = false, presentationAgeMs = 0;
+let gainAllowWait = false;
 let gainAction = null, gainNotice = "Ganancias provisionales en RAM · edita la rueda seleccionada con el carrito quieto y desarmado; se pierden al reiniciar el STM32.";
 
 const wheelExplanation = "Error = referencia − medición. Ganancias expresadas para una salida de duty entre 0 y 1.";
@@ -315,7 +317,7 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
   observer.observe(container);
   for (const input of container.querySelectorAll("[data-pid-gain]")) input.addEventListener("input", () => { gainDirty = true; renderGainEditor(); });
   container.querySelector("[data-pid-apply]").addEventListener("click", async () => {
-    if (gainPending || remotePending || gainProblem || !gainAction) return;
+    if (gainPending || remotePending || (gainProblem && !gainMayWaitForFreshSample()) || !gainAction || !latestFrame) return;
     const checked = validatePidGains(Object.fromEntries(PID_GAIN_KEYS.map(key => [key, container.querySelector(`[data-pid-gain="${key}"]`).value])));
     if (!checked.valid) {
       gainNotice = checked.message; renderGainEditor(); return;
@@ -335,7 +337,26 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
   });
   clearPidView();
   return { autonomyContainer: container.querySelector("[data-pid-autonomy]"),
-    setRemoteState({ problem = null, pending = false } = {}) { gainProblem = problem; remotePending = pending; renderGainEditor(); } };
+    setPresentationState({ ageMs = 0, held = false } = {}) {
+      if (!latestFrame) return;
+      presentationHeld = held; presentationAgeMs = ageMs;
+      root.querySelector(".pid-shell").dataset.state = held ? "stale" : "live";
+      root.querySelector("[data-pid-status]").textContent = held
+        ? `Última lectura PID · edad ${(ageMs / 1000).toFixed(1)} s · se conserva hasta 5 s`
+        : numeric(latestFrame.time) ? `Actualizado · reloj del STM32 ${number.format(latestFrame.time / 1000)} s` : "Telemetría PID recibida";
+      for (const row of Object.values(tableRows)) {
+        row.dataset.state = held ? "stale" : "live";
+        const valid = row.dataset.valid === "true";
+        row.querySelector('[data-pid-field="valid"]').textContent = valid ? held ? "Última válida" : "Válida" : "Sin dato";
+      }
+    },
+    setRemoteState({ problem = null, pending = false, allowWait = false } = {}) {
+      gainProblem = problem; remotePending = pending; gainAllowWait = allowWait; renderGainEditor();
+    } };
+}
+
+function gainMayWaitForFreshSample() {
+  return gainAllowWait && gainProblem === "Espera telemetría nueva de menos de 600 ms." && Boolean(latestFrame) && presentationHeld && presentationAgeMs < 5000;
 }
 
 function renderGainEditor() {
@@ -344,7 +365,8 @@ function renderGainEditor() {
   let invalidMessage = "";
   for (const key of PID_GAIN_KEYS) {
     const input = root.querySelector(`[data-pid-gain="${key}"]`); if (!input) continue;
-    input.disabled = gainPending || remotePending || Boolean(gainProblem);
+    // Draft editing is local; only Apply depends on command freshness/guards.
+    input.disabled = gainPending || remotePending || !latestFrame;
     if (!gainDirty) input.value = numeric(latestFrame?.readings[selectedWheel]?.[key]) ? String(latestFrame.readings[selectedWheel][key]) : "";
     const checked = validatePidGain(input.value, key);
     input.setAttribute("aria-invalid", String(!checked.valid && gainDirty));
@@ -353,15 +375,18 @@ function renderGainEditor() {
     if (!checked.valid && !invalidMessage) invalidMessage = checked.message;
   }
   const apply = root.querySelector("[data-pid-apply]");
-  apply.disabled = gainPending || remotePending || Boolean(gainProblem) || Boolean(invalidMessage) || !gainAction || !latestFrame;
-  apply.title = gainProblem || invalidMessage || "Se confirmará con ACK y ganancias devueltas por telemetría.";
-  root.querySelector("[data-pid-gain-status]").textContent = gainDirty && invalidMessage ? invalidMessage : gainProblem || gainNotice;
+  const canWait = gainMayWaitForFreshSample();
+  const waitNotice = "Al aplicar, esperará una lectura nueva hasta 1.5 s; sin ella no enviará cambios.";
+  apply.disabled = gainPending || remotePending || (Boolean(gainProblem) && !canWait) || Boolean(invalidMessage) || !gainAction || !latestFrame;
+  apply.title = canWait ? waitNotice : gainProblem || invalidMessage || "Se confirmará con ACK y ganancias devueltas por telemetría.";
+  root.querySelector("[data-pid-gain-status]").textContent = gainDirty && invalidMessage ? invalidMessage : canWait ? waitNotice : gainProblem || gainNotice;
 }
 
 export function updatePidView(frame, now = performance.now()) {
   if (!root || !frame?.readings || !numeric(now)) return;
   setRearGroup(Array.isArray(frame.groups) && frame.groups.join(",") === "0,1,2,2");
   latestFrame = frame;
+  presentationHeld = false; presentationAgeMs = 0;
   const readings = {};
   for (const wheel of wheels) {
     const reading = frame.readings[wheel] ?? {};
@@ -397,10 +422,13 @@ export function updatePidView(frame, now = performance.now()) {
 export function clearPidView() {
   chartHistory = [];
   latestFrame = null;
+  presentationHeld = false; presentationAgeMs = 0;
   if (!root) return;
+  root.querySelector(".pid-shell").dataset.state = "waiting";
   setRearGroup(false);
   for (const row of Object.values(tableRows)) {
     row.dataset.valid = "false";
+    row.dataset.state = "waiting";
     for (const cell of row.querySelectorAll("[data-pid-field]")) cell.textContent = "—";
   }
   root.querySelector("[data-pid-status]").textContent = "Sin telemetría PID";

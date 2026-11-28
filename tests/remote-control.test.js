@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { bitsFloat32, crc16Ccitt, encodeRemoteCommand, float32Bits, parseRemoteAck, RemoteCommandClient, REMOTE_OP, remoteContextProblem, remoteWire, validatePidGain, validatePidGains } from "../public/remote-control.js";
-import { AutonomyRun, parseAutonomyFrame } from "../public/autonomy-ui.js";
+import { AutonomyRun, autonomyRequirements, parseAutonomyFrame } from "../public/autonomy-ui.js";
 
 const wheels = ["lf", "rf", "lb", "rb"];
 const context = (overrides = {}) => ({ source: "espnow", connected: true, carSession: 12, bootId: 42, telemetrySequence: 1,
@@ -53,6 +53,48 @@ test("remote command gates require real fresh source and current disarmed stands
   assert.equal(h.writes.length, 0);
   h.advance(5000); await h.client.request(REMOTE_OP.STOP, {}, { track: false });
   assert.match(h.writes[0], /,3,0,0,0,0\*/);
+});
+
+test("autonomy reports the actual missing prerequisite instead of a single generic mask", async () => {
+  const cases = [[40, /Calibra la IMU/], [56, /Calibra la IMU/], [59, /lectura reciente/],
+    [62, /posición fusionada/], [55, /Detén el carrito/], [47, /Mantén RB/]];
+  for (const [flags, message] of cases) {
+    const h = harness();
+    assert.equal(h.run.accept(n1({ flags })), true);
+    assert.match(h.run.startProblem(), message);
+    assert.equal(autonomyRequirements(h.run.record).filter(check => check.ready).length, flags === 40 ? 1 : flags === 56 ? 2 : 4);
+    await assert.rejects(h.run.start(), message);
+    assert.equal(h.writes.length, 0);
+  }
+  const h = harness(); h.run.accept(n1());
+  assert.equal(h.run.startProblem(), null);
+  assert.ok(autonomyRequirements(h.run.record).every(check => check.ready));
+});
+
+test("autonomy presentation holds source-aged values for five seconds without extending command freshness", async () => {
+  const h = harness();
+  assert.equal(h.run.accept(n1(), 400), true);
+  assert.equal(h.run.presentation().ageMs, 400);
+  h.clock.now = 100;
+  assert.equal(h.run.accept(n1(), 0), false, "a duplicate cannot refresh source time");
+  h.clock.now = 200;
+  assert.equal(h.run.fresh(), false);
+  assert.equal(h.run.presentation().held, true);
+  assert.equal(h.run.presentation().ageMs, 600);
+  await assert.rejects(h.run.start(), /N1 de menos de 600 ms/);
+  assert.equal(h.writes.length, 0);
+  h.clock.now = 4599;
+  assert.equal(h.run.presentation().ageMs, 4999);
+  h.clock.now = 4600;
+  assert.equal(h.run.presentation(), null);
+});
+
+test("retained autonomy values disappear on changed boot or explicit disconnection", () => {
+  const h = harness(); h.run.accept(n1());
+  h.client.setContext(context({ bootId:43, telemetrySequence:2 }));
+  assert.equal(h.run.presentation(), null);
+  const other = harness(); other.run.accept(n1()); other.run.disconnect();
+  assert.equal(other.run.presentation(), null);
 });
 
 test("PID gain limits include zero and ten, preserve small decimal gains and canonicalize negative zero", () => {
@@ -194,4 +236,119 @@ test("a confirmed START without any observed RUNNING state times out safely desp
   const h=harness(); h.run.accept(n1({state:3})); const pending=h.run.start(); h.client.acceptAck(ack(1,2)); await pending;
   h.clock.now=2500; h.run.accept(n1({sequence:2,state:3})); await h.run.heartbeat();
   assert.equal(h.run.active,false); assert.equal(h.client.ownsHeartbeat(),false); assert.match(h.writes.at(-1),/,3,0,0,0,0\*/);
+});
+
+test("a stale configuration click waits for new fresh telemetry and sends exactly once", async () => {
+  const h = harness(); h.advance(600);
+  const pending = h.client.requestConfiguration(REMOTE_OP.IMU_CALIBRATE);
+  assert.equal(h.client.busy, true); assert.equal(h.client.pending.size, 0); assert.equal(h.writes.length, 0);
+  h.client.setContext(context({ receivedAt: 600 }));
+  assert.equal(h.writes.length, 0, "a duplicate sequence cannot trigger the queued intent");
+  h.clock.now = 700;
+  h.client.setContext(context({ telemetrySequence: 2, receivedAt: 700, ageMs: 600 }));
+  assert.equal(h.writes.length, 0, "a distinct but still stale sample cannot authorize a command");
+  h.clock.now = 800;
+  h.client.setContext(context({ telemetrySequence: 3, receivedAt: 800, ageMs: 100 }));
+  assert.equal(h.writes.length, 1); assert.match(h.writes[0], /^@C1,7,1,12,42,3,5,/);
+  assert.equal(h.client.waitingConfiguration, null); assert.equal(h.client.busy, true);
+  h.client.setContext(context({ telemetrySequence: 4, receivedAt: 800 }));
+  assert.equal(h.writes.length, 1);
+  h.client.acceptAck(ack(1, REMOTE_OP.IMU_CALIBRATE));
+  assert.equal((await pending).status, 0); assert.equal(h.client.busy, false);
+});
+
+test("queued configuration expires after 1500 ms without sending or retrying", async () => {
+  const h = harness(); h.advance(600);
+  const pending = h.client.requestConfiguration(REMOTE_OP.NAV_ZERO);
+  const rejected = assert.rejects(pending, /No llegó telemetría reciente/);
+  h.advance(2099); assert.equal(h.client.busy, true);
+  h.advance(2100); await rejected;
+  h.client.setContext(context({ telemetrySequence: 2, receivedAt: 2100 }));
+  assert.equal(h.client.busy, false); assert.equal(h.writes.length, 0);
+  const late = harness(); late.advance(600);
+  const latePending = late.client.requestConfiguration(REMOTE_OP.NAV_ZERO);
+  const lateRejected = assert.rejects(latePending, /No llegó telemetría reciente/);
+  late.clock.now = 2100; // A delayed timer cannot allow dispatch at its deadline.
+  late.client.setContext(context({ telemetrySequence: 2, receivedAt: 2100 }));
+  await lateRejected; assert.equal(late.writes.length, 0);
+});
+
+test("queued configuration aborts on changed session, disconnection, invalid feedback or movement", async () => {
+  const base = context();
+  const changes = [null, context({ carSession: 13 }), context({ bootId: 43 }), context({ connected: false }),
+    context({ control: { ...base.control, state: 2 } }),
+    context({ control: { ...base.control, faults: 1 } }),
+    context({ control: { ...base.control, valid: 7 } }),
+    context({ control: { ...base.control, readings: { ...base.control.readings, lf: { rpm: 3, dutyMilli: 0 } } } }),
+    context({ control: { ...base.control, readings: { ...base.control.readings, lf: { rpm: 0, dutyMilli: 1 } } } })];
+  for (const change of changes) {
+    const h = harness(); h.advance(600);
+    const pending = h.client.requestConfiguration(REMOTE_OP.IMU_CALIBRATE);
+    const rejected = assert.rejects(pending);
+    h.client.setContext(change && { ...change, telemetrySequence: 2, receivedAt: 600 });
+    await rejected;
+    assert.equal(h.client.busy, false); assert.equal(h.writes.length, 0);
+  }
+});
+
+test("only configuration operations may wait and other missing safety gates cannot queue", async () => {
+  for (const op of [REMOTE_OP.START, REMOTE_OP.STOP, REMOTE_OP.HEARTBEAT, 0, 7, undefined]) {
+    const h = harness(); h.advance(600);
+    await assert.rejects(h.client.requestConfiguration(op), /configuración/);
+    assert.equal(h.client.busy, false); assert.equal(h.writes.length, 0);
+  }
+  for (const overrides of [{ source: "usb" }, { connected: false }, { bootId: 0 }, { ageMs: NaN },
+    { control: { ...context().control, faults: 1 } }, { control: { ...context().control, state: 2 } }]) {
+    const h = harness(); h.client.setContext(context({ ...overrides, telemetrySequence: 2 })); h.advance(600);
+    await assert.rejects(h.client.requestConfiguration(REMOTE_OP.NAV_ZERO));
+    assert.equal(h.client.busy, false); assert.equal(h.writes.length, 0);
+  }
+});
+
+test("cancel and STOP abort queued configuration while direct commands cannot overtake it", async () => {
+  const h = harness(); h.advance(600);
+  const pending = h.client.requestConfiguration(REMOTE_OP.NAV_ZERO);
+  await assert.rejects(h.client.requestConfiguration(REMOTE_OP.IMU_CALIBRATE), /anterior/);
+  const rejected = assert.rejects(pending, /cancelada/); h.client.cancel(); await rejected;
+  h.client.setContext(context({ telemetrySequence: 2, receivedAt: 600 }));
+  assert.equal(h.writes.length, 0);
+  h.advance(1200);
+  const waiting = h.client.requestConfiguration(REMOTE_OP.NAV_ZERO);
+  for (const op of [REMOTE_OP.START, REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.HEARTBEAT])
+    await assert.rejects(h.client.request(op), /anterior/);
+  assert.equal(h.writes.length, 0);
+  const blocked = assert.rejects(waiting, /Parada solicitada/);
+  const stop = h.client.request(REMOTE_OP.STOP);
+  h.client.setContext(context({ telemetrySequence: 3, receivedAt: 1200 }));
+  await blocked; assert.equal(h.writes.length, 1, "only the explicit STOP was sent");
+  h.client.acceptAck(ack(1, REMOTE_OP.STOP)); await stop;
+  const owned = harness();
+  const start = owned.client.request(REMOTE_OP.START, { a: 1000, b: 100 });
+  owned.client.acceptAck(ack(1, REMOTE_OP.START)); await start;
+  owned.advance(600);
+  await assert.rejects(owned.client.requestConfiguration(REMOTE_OP.NAV_ZERO), /prueba autónoma/);
+  assert.equal(owned.client.waitingConfiguration, null); assert.equal(owned.writes.length, 1);
+});
+
+test("queued PID keeps the clicked gains and still needs ACK plus fresh readback", async () => {
+  const h = harness(); h.advance(600);
+  const gains = { kp: .003, ki: .02, kd: .001 };
+  const pending = h.client.requestConfiguration(REMOTE_OP.PID, { wheel: 2, gains });
+  gains.kp = 99;
+  h.clock.now = 700; h.client.setContext(context({ telemetrySequence: 2, receivedAt: 700 }));
+  assert.equal(h.writes.length, 1);
+  assert.equal(bitsFloat32(h.client.pending.get(1).command.a), Math.fround(.003));
+  h.client.acceptAck(ack(1, REMOTE_OP.PID));
+  assert.equal(h.client.busy, true, "ACK alone cannot confirm PID gains");
+  h.clock.now = 710;
+  h.client.acceptPid({ readings: { lb: { kp: Math.fround(.003), ki: Math.fround(.02), kd: Math.fround(.001) } } });
+  assert.equal((await pending).verified, true); assert.equal(h.client.busy, false);
+});
+
+test("fresh configuration dispatches immediately through the existing ACK path", async () => {
+  const h = harness();
+  const pending = h.client.requestConfiguration(REMOTE_OP.IMU_CALIBRATE);
+  assert.equal(h.writes.length, 1); assert.equal(h.client.waitingConfiguration, null);
+  h.client.acceptAck(ack(1, REMOTE_OP.IMU_CALIBRATE));
+  await pending; assert.equal(h.client.busy, false);
 });

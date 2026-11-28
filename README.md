@@ -36,6 +36,34 @@ El apartado PID agrega ganancias
 Kp, Ki y Kd por rueda, referencia, referencia con rampa, RPM medidas,
 error y duty. Error = referencia − medición.
 
+## Configuración PID y prueba de un metro
+
+La tabla PID y su gráfica conservan la última lectura durante cinco segundos
+desde su origen, mostrando su edad cuando deja de ser reciente. Los duplicados
+no renuevan ese plazo; desconectar o cambiar de arranque borra la presentación.
+Los borradores de ganancias permanecen editables durante pausas breves.
+
+Aplicar ganancias, Calibrar IMU y Cero de navegación requieren el receptor
+ESP-NOW, las cuatro ruedas válidas y el carrito desarmado e inmóvil. Un clic de
+configuración puede esperar hasta 1.5 segundos por una muestra nueva de la misma
+sesión; solo se envía si cumple el límite real de 600 milisegundos. Una parada,
+desconexión, cambio de sesión o vencimiento cancela la espera. Las ganancias
+permitidas son de 0 a 10 y se confirman mediante respuesta del carrito y lectura
+posterior; se conservan en RAM hasta reiniciar el STM32.
+
+En **Prueba autónoma 1 m**, los requisitos aparecen visibles por separado:
+IMU calibrada, IMU reciente, posición fusionada, carrito quieto y supervisión
+Xbox. Calibrar con el conjunto inmóvil y horizontal; esperar a que la posición
+sea válida y usar Cero de navegación antes de medir. Para iniciar, mantener RB,
+dejar la palanca centrada y A/B sueltos, y pulsar Recorrer 1 m. No se habilita
+el manejo manual con A para esta prueba.
+
+El recorrido solicita 1 m a 0.10 m/s, con control y límites provisionales.
+Requiere conservar RB y la pestaña visible; Detener cancela la prueba y nunca
+se reanuda automáticamente. Los datos retenidos cinco segundos solo sirven
+para visualizar: no autorizan iniciar ni renovar la supervisión. La precisión
+real debe comprobarse con una regla sobre el piso.
+
 El navegador recibe las tramas USB mediante Web Serial en Chrome o Edge.
 Los datos de USB permanecen en el navegador. El sitio de Cloudflare
 distribuye los archivos de la interfaz y conserva esta adquisición local.
@@ -253,4 +281,5 @@ Para desarrollo, usar `npm run dev`. Para publicar, ejecutar
 `npx wrangler login` y `npm run deploy`.
 
 El Worker y el dominio están definidos en `wrangler.jsonc`.
-La interfaz no contiene órdenes de armado o movimiento del motor.
+El manejo manual corresponde al Xbox. La GUI añade únicamente el recorrido
+autónomo limitado de un metro con supervisión, parada y configuración explícitas.
