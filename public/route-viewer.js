@@ -221,7 +221,10 @@ export function mountRouteViewer(container, { clock = () => performance.now(), s
     const length = route ? taughtRouteLengthMm(route.points_mm) / 1000 : 0;
     const longFirmware = controlStatus?.firmwareVersion >= 31;
     text(summary, route ? `${route.count}/32 puntos confirmados · ${length.toFixed(2)}${longFirmware ? "/200" : ""} m enseñados · regreso ${route.count ? (route.home_heading_mdeg / 1000).toFixed(1) + "°" : "sin definir"} · ${state.held ? "última ruta recibida" : "ruta del carrito"}` : "Esperando la ruta completa del carrito · los respaldos locales se conservan aparte");
-    text(firmware, longFirmware ? "ESP32 31+ · requiere STM32 compatible · perfil de rutas largas: ±100 m/eje, 200 m enseñados, cierre ≤100 m." : "Firmware pendiente de actualizar: requiere ESP32 31 y STM32 de rutas largas; no se confirman límites ampliados.");
+    text(firmware, controlStatus?.firmwareVersion >= 32
+      ? "ESP32 32+ · requiere STM32 Xbox rápido compatible · perfil 0.25 m/s y 90 RPM; rutas ±100 m/eje."
+      : longFirmware ? "ESP32 31+ · rutas largas compatibles; perfil rápido pendiente de ESP32 32 y STM32 compatible."
+      : "Firmware pendiente de actualizar: requiere ESP32 31+ y STM32 de rutas largas; perfil rápido requiere ESP32 32.");
     const pose = lastMapPose?.pose, poseAge = lastMapPose ? Math.max(0, clock() - lastMapPose.receivedAt) : Infinity;
     const displayed = pose ? point({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }) : null;
     text(poseLabel, displayed ? `X ${displayed.x.toFixed(3)} m · Y ${displayed.y.toFixed(3)} m · ${rawHeadingToView(pose.heading_mdeg / 1000, reference).toFixed(1)}°${poseAge >= 500 || !lastMapPose.connected ? " · última posición" : ""}${route && !samePoseEpoch(route) ? " · referencia distinta de la ruta" : ""}` : "Sin posición del carrito");

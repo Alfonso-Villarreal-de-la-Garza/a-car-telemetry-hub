@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.ACAR_PLAYWRIGHT_MODULE || 'playwright');
 
 const publicRoot = path.resolve(__dirname, '../public');
-const output = path.resolve(__dirname, '../../build/xbox-route/long-routes-final-verification/gui-browser');
+const output = process.argv[2] ? path.resolve(process.argv[2])
+  : path.resolve(__dirname, '../../build/xbox-route/long-routes-final-verification/gui-browser');
 fs.mkdirSync(output, { recursive: true });
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 const sourceHashes = () => Object.fromEntries(fs.readdirSync(publicRoot).filter(name => /\.(html|js|css)$/.test(name)).sort()
@@ -57,7 +58,7 @@ function routeChecksum(route) {
   return hash;
 }
 let sequence = 0;
-function envelope({ points = [[0, 0]], revision = 1, x = 10000, version = 31, event = null, result = 24 } = {}) {
+function envelope({ points = [[0, 0]], revision = 1, x = 10000, version = 32, event = null, result = 24 } = {}) {
   const seq = ++sequence, time = 1000 + seq * 50;
   const route = { boot_id: 91, frame_seq: 1, car_session: 42, revision, seq, time_ms: time, count: points.length,
     home_heading_mdeg: 0, flags: points.length ? 1 : 0, points_mm: points, age_ms: 0 };
@@ -133,7 +134,9 @@ async function noScroll(page, width, height) {
     check('current-readonly-viewer-no-edit-or-run-controls', { buttons });
 
     await inject(page, { version: 30 }); assert.match(await page.locator('#route-firmware').innerText(), /Firmware pendiente/);
+    await inject(page, { version: 31 }); assert.match(await page.locator('#route-firmware').innerText(), /perfil rápido pendiente/);
     await inject(page, {}); assert.match(await page.locator('#route-summary').innerText(), /1\/32/);
+    assert.match(await page.locator('#route-firmware').innerText(), /0\.25 m\/s y 90 RPM/);
     assert.match(await page.locator('#route-readiness').innerText(), /2 puntos.*1\/32/);
     check('firmware-version-and-one-point-LB-observation');
     await inject(page, { event: rejection(100, 8), x: 150000 });

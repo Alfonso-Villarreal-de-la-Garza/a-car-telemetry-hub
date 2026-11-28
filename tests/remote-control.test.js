@@ -44,6 +44,17 @@ test("A1 and N1 reject malformed CRC, extra fields, overflow and invalid states"
   for (const overrides of [{ state: 5 }, { flags: 64 }, { reason: 11 }, { headingMdeg: 180001 }, { xMm: 2147483648 }, { bootId: 0 }]) assert.equal(parseAutonomyFrame(n1(overrides)), null);
 });
 
+test("N1 admits fast Xbox references up to 90 RPM without changing its CRC or field contract", () => {
+  for (const sign of [-1, 1]) {
+    const frame = n1({ leftRpmMilli: sign * 90000, rightRpmMilli: -sign * 90000 });
+    assert.equal(parseAutonomyFrame(frame).leftRpmMilli, sign * 90000);
+    assert.equal(parseAutonomyFrame(frame).rightRpmMilli, -sign * 90000);
+    assert.equal(parseAutonomyFrame(frame.replace(/.$/, "Z")), null);
+  }
+  for (const changes of [{ leftRpmMilli: 90001 }, { leftRpmMilli: -90001 },
+    { rightRpmMilli: 90001 }, { rightRpmMilli: -90001 }]) assert.equal(parseAutonomyFrame(n1(changes)), null);
+});
+
 test("remote command gates require real fresh source and current disarmed standstill for configuration", async () => {
   const h = harness();
   for (const source of ["usb", "wifi", "demo"]) assert.ok(remoteContextProblem(context({ source }), 0));

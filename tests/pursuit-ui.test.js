@@ -78,6 +78,7 @@ test("actual uploaded geometry is bounded without truncation and round-trip dura
     route({ frame: { ...route().frame, home_heading_deg: undefined } }), route({ frame: { ...route().frame, pose_origin: undefined } })])
     assert.throws(() => preparePath(invalid));
   assert.throws(() => preparePath(route({ points: [{ x: -2, y: 0 }, { x: 2, y: 0 }] }), { speed: .02 }), /180 segundos/);
+  assert.throws(() => preparePath(route(), { speed: .25 }), /velocidad/i, 'legacy GUI upload does not select the Xbox fast policy');
   const closed = preparePath(route({ points: [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }, { x: 0, y: 0 }] }), { speed: .03 });
   assert.equal(closed.returnRequired, false); assert.equal(closed.totalLengthMm, 4000);
   assert.equal(pathStartGeometryProblem(p, { xMm: 151, yMm: 0, headingMdeg: 0 })?.includes("primer punto"), true);
@@ -96,7 +97,7 @@ test("C1 supports route transaction operations and rejects out-of-range payloads
   for (const [op, args] of [[7, { a: 2, b: 99, c: 1 }], [8, { a: 3000, b: 3000, c: 0 }], [9, { a: 80, b: 200, c: 99 }],
     [10, { a: 99, b: 2, c: 1383491156 }], [11, { a: 99, b: 1 }], [12, { a: 180000, b: 99 }], [13, {}]])
     assert.equal(decodeRemoteWire(encodeRemoteCommand(command(op, args)), "C1", 10)[5], op);
-  for (const [op, args] of [[7, { a: 33, b: 99, c: 1 }], [8, { a: 6001 }], [9, { a: 121, b: 200, c: 99 }],
+  for (const [op, args] of [[7, { a: 33, b: 99, c: 1 }], [8, { a: 6001 }], [9, { a: 121, b: 200, c: 99 }], [9, { a: 250, b: 200, c: 99 }],
     [11, { a: 99, b: 1, c: 1 }], [12, { a: 360001, b: 99 }], [13, { a: 1 }]]) assert.throws(() => encodeRemoteCommand(command(op, args)));
 });
 

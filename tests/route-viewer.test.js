@@ -264,5 +264,10 @@ test("missing or old ESP version shows a firmware warning and never claims expan
     h.viewer.acceptRoute(route()); assert.match(h.get('route-firmware').textContent, /Firmware pendiente/);
     h.viewer.acceptStatus(observedStatus({ firmwareVersion: 30 })); assert.match(h.get('route-firmware').textContent, /pendiente/); assert.doesNotMatch(h.get('route-summary').textContent, /\/200/);
     h.viewer.acceptStatus(observedStatus()); assert.match(h.get('route-firmware').textContent, /31\+/); assert.match(h.get('route-summary').textContent, /\/200/);
+    assert.match(h.get('route-firmware').textContent, /perfil rápido pendiente/);
+    h.viewer.acceptStatus(observedStatus({ firmwareVersion: 32 }));
+    assert.match(h.get('route-firmware').textContent, /32\+/);
+    assert.match(h.get('route-firmware').textContent, /requiere STM32 Xbox rápido compatible/);
+    assert.match(h.get('route-firmware').textContent, /0\.25 m\/s y 90 RPM/);
   } finally { h.viewer.destroy(); }
 });
