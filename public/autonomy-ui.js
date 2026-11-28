@@ -64,7 +64,8 @@ export class AutonomyRun {
       const oldKey = `${this.record.bootId}:${this.record.frameSequence}`;
       if (key !== oldKey) {
         this.retiredOrigins.push(oldKey); this.retiredOrigins = this.retiredOrigins.slice(-8);
-        if (this.active) this.stop("Cambió la referencia de navegación; vuelve a iniciar manualmente.");
+        if (this.active && this.ownsRunLease()) this.stop("Cambió la referencia de navegación; vuelve a iniciar manualmente.");
+        else if (this.active) { this.endHeartbeat(); this.active = false; }
       } else if (!newer(record.sequence, this.record.sequence)) return false;
     }
     this.record = record; this.receivedAt = now - ageMs; this.expiresAt = now + REMOTE_MAX_AGE_MS - ageMs;
@@ -114,6 +115,9 @@ export class AutonomyRun {
   }
   async heartbeat() {
     if (!this.active) return;
+    if (!this.ownsRunLease()) {
+      this.endHeartbeat(); this.active = false; this.notice = "Terminó la supervisión de esta sesión; no se controla una misión ajena."; this.onChange(); return;
+    }
     if (this.hidden || !this.fresh() || !this.remote.ownsHeartbeat() || (!this.seenRunning && this.clock() >= this.startDeadline) ||
         this.runBinding !== `${this.remote.context?.carSession}:${this.remote.context?.bootId}` || this.record.bootId !== this.remote.context?.bootId) {
       await this.stop("Se perdió la supervisión reciente; parada solicitada. No hay reinicio automático."); return;
@@ -121,15 +125,24 @@ export class AutonomyRun {
     try { await this.remote.request(REMOTE_OP.HEARTBEAT, {}, { track: false }); }
     catch { await this.stop("Falló el heartbeat; parada solicitada. No hay reinicio automático."); }
   }
-  endHeartbeat() { if (this.timer !== null) this.clearInterval(this.timer); this.timer = null; this.remote.releaseHeartbeat(); }
+  ownsRunLease() {
+    return this.remote.ownsHeartbeat() && this.remote.heartbeatBinding?.op === REMOTE_OP.START &&
+      this.runBinding === `${this.remote.context?.carSession}:${this.remote.context?.bootId}`;
+  }
+  endHeartbeat() { if (this.timer !== null) this.clearInterval(this.timer); this.timer = null; if (this.ownsRunLease()) this.remote.releaseHeartbeat(); }
   async stop(message = "Parada solicitada; espera la confirmación del estado del carrito.") {
     this.endHeartbeat(); this.active = false; this.notice = message; this.onChange();
     try { return await this.remote.request(REMOTE_OP.STOP, {}, { track: false }); }
     catch { this.notice = `${message} El enlace no permitió confirmar el envío; la supervisión del carrito debe detenerlo al vencer el heartbeat.`; this.onChange(); return null; }
   }
-  setHidden(hidden) { this.hidden = Boolean(hidden); if (this.hidden && this.active) this.stop("Pestaña oculta: parada solicitada; vuelve a iniciar manualmente."); this.onChange(); }
+  setHidden(hidden) {
+    this.hidden = Boolean(hidden);
+    if (this.hidden && this.active && this.ownsRunLease()) this.stop("Pestaña oculta: parada solicitada; vuelve a iniciar manualmente.");
+    else if (this.hidden && this.active) { this.endHeartbeat(); this.active = false; }
+    this.onChange();
+  }
   disconnect() {
-    if (this.active) this.stop("Conexión cerrada: parada solicitada; vuelve a iniciar manualmente.");
+    if (this.active && this.ownsRunLease()) this.stop("Conexión cerrada: parada solicitada; vuelve a iniciar manualmente.");
     this.endHeartbeat(); this.active = false; this.record = null; this.expiresAt = null; this.pid = null;
     this.onChange();
   }

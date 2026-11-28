@@ -30,7 +30,7 @@ export function parseEspNowEnvelope(line) {
 export function startEspNowTelemetry({
   onSnapshot, onWaiting, onDiagnostic = () => {}, onNavigation = () => {}, onImu = () => {},
   onNetwork = () => {}, onManual = () => {}, onTransport = () => {}, onReset = () => {},
-  onRemoteContext = () => {}, onRemoteAck = () => {}, onAutonomy = () => {}, onPath = () => {},
+  onRemoteContext = () => {}, onRemoteAck = () => {}, onAutonomy = () => {}, onPath = () => {}, onRoute = () => {},
   clock = () => performance.now(), setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
 } = {}) {
   const tracker = new WirelessSnapshotTracker();
@@ -83,6 +83,8 @@ export function startEspNowTelemetry({
       const path = value.path;
       if (path && typeof path === "object" && !Array.isArray(path) && typeof path.wire === "string" && path.wire.length <= 256 && uint32(path.age_ms))
         onPath(path.wire, path.age_ms + envelope.transportAgeMs);
+      if (value.route === null || value.route && typeof value.route === "object" && !Array.isArray(value.route))
+        onRoute(value.route, envelope.transportAgeMs, { carSession: value.session });
       if (value.network && typeof value.network === "object" && !Array.isArray(value.network)) onNetwork(value.network);
     }
     if (result.kind === "fresh") {

@@ -12,7 +12,7 @@ respaldo anterior permanece intacta.
 
 El apartado LiDAR incorpora [mapas y comparación en vivo](docs/MAPAS_LIDAR.md):
 Crear, Finalizar, Guardar/Cargar JSON y Comparar, junto con posición X/Y relativa
-al inicio o a Reset X/Y. El editor de Waypoints continúa en su propia pestaña.
+al inicio o a Reset X/Y. El visor de Waypoints continúa en su propia pestaña.
 La referencia se mantiene fija durante la comparación y el cero de vista no
 modifica sus coordenadas guardadas. El mapa tiene una vista grande propia;
 los encoders y la IMU siguen en Navegación.
@@ -122,8 +122,9 @@ por minuto, vueltas, salida PWM, referencias y ganancias del controlador.
 El estado de conexión del Xbox y de habilitación del STM32 se muestra en
 la cabecera. Los sensores que todavía no transmiten datos permanecen sin
 lecturas. Cada flujo conserva su propio plazo de validez y presentación;
-una secuencia repetida no renueva su edad. Reiniciar el ESP32 o el STM32
-limpia el historial anterior.
+una secuencia repetida no renueva su edad. Los historiales de telemetría se
+separan por arranque. La ruta RAM del STM32 sobrevive a la reconexión del
+ESP32 y de la GUI; se explica más abajo.
 
 El hub público con HTTPS abre el panel HTTP local en otra pestaña; no
 intenta consultar una dirección privada HTTP desde la página HTTPS.
@@ -143,7 +144,8 @@ es provisional hasta fijar la IMU sobre una base estable.
 «Poner referencias en cero» fija el giro, la posición y las cuentas/vueltas
 actuales como cero de **esta sesión del navegador**. Requiere referencias
 válidas que todavía se muestran, con edad menor de cinco segundos: cuatro
-ruedas/control coherentes, posición compatible e IMU calibrada. No recalibra el
+ruedas/control coherentes, posición compatible e IMU calibrada. El carrito
+debe estar desarmado y sin un recorrido autónomo activo. No recalibra el
 sensor, cambia las ganancias, borra diagnósticos ni envía órdenes al vehículo.
 El botón «Reset» aplica el cero a X/Y, a la vista local del mapa y al
 ángulo IMU mostrado en Odometría y Navegación. Las RPM continúan
@@ -162,10 +164,17 @@ compensa deslizamiento. Datos ausentes o vencidos muestran un guion; una
 IMU inválida no proporciona orientación al dibujo de Odometría. `#navigation` abre
 Navegación; `#sensors` conserva compatibilidad con el enlace anterior.
 
-El mapa aplica una traslación y rotación de vista. Los waypoints conservan
-sus coordenadas originales del STM32 al guardar, exportar o capturar con X;
-las ediciones en el nuevo sistema de vista se convierten a esas coordenadas.
-El cero pausa «Grabar X»; vuelve a habilitarlo para continuar la captura.
+El mapa aplica una traslación y rotación de vista. Los puntos del recorrido
+conservan sus coordenadas originales en el STM32. Este Reset visual no borra
+la ruta ni cambia su orientación de regreso. **Menu** en el Xbox es la
+operación independiente que calibra y fija una nueva referencia de navegación;
+requiere una ruta vacía y el carrito quieto.
+
+Mientras el visor conserva una ruta del Xbox con puntos, Reset queda
+bloqueado, incluso si el cierre todavía está pendiente o se interrumpen los
+datos. Primero vacía la ruta con **View + X** y calibra con **Menu**. Una
+instantánea válida que confirme la ruta vacía habilita de nuevo el Reset
+visual, sujeto a sus requisitos de lecturas y carrito desarmado.
 
 Como perfil alternativo histórico de banco, `drv8871-rear-pair` informa
 tres lazos: LF, RF y Traseros
@@ -175,168 +184,124 @@ salida traseras corresponden a un solo driver compartido. Puede revisarse
 la vista con datos simulados abriendo `/?demo=rear-pair#pid` y pulsando
 Demostración. Este modo no envía comandos a la tarjeta.
 
-## Editor de waypoints y rutas
+## Recorrido con Xbox y visor de Waypoints
 
-El panel del mapa incluye un editor de rutas para preparar el recorrido de
-Pure Pursuit. Se usa una cuadrícula local en **metros**: X crece hacia la
-derecha, Y hacia arriba y el origen está en `(0, 0)`. Las coordenadas
-pertenecen al mapa local; no son posiciones GPS ni píxeles de la pantalla.
+La operación actual se realiza desde el Xbox. **LiDAR → Waypoints** muestra
+la ruta que guarda el STM32, la posición estimada del carrito y su orientación.
+La GUI no tiene controles para añadir, modificar, arrastrar o borrar puntos,
+importar o exportar rutas, grabar X, preparar una ruta ni iniciar su ejecución.
+Los únicos botones del visor ajustan la cámara: **Ajustar vista**, **+** y **−**.
+La rueda acerca o aleja y arrastrar desplaza la vista; ninguna de esas acciones
+cambia los puntos. El panel conserva el fondo blanco y la disposición sin scroll.
 
-El editor permite marcar puntos, arrastrarlos a otra posición, borrar el
-punto seleccionado y cambiar el orden del recorrido. Los números de los
-puntos indican el orden; la línea que los une representa la ruta deseada.
-Las operaciones del editor conservan la conexión de telemetría y el panel
-blanco de escritorio en la misma página.
+### Controles y secuencia de uso
 
-Hay dos formas de conservar una ruta:
+| Control | Acción actual |
+| --- | --- |
+| RB mantenido + pulsar A | Habilitar manejo manual; RB es su interruptor de presencia. |
+| Palanca izquierda | Avance, reversa y giro durante el manejo manual. |
+| X, soltándolo entre pulsaciones | Guardar un punto directamente en el STM32. El primero guarda también la orientación inicial. |
+| LB, con palanca centrada, desde el último punto | Detener la marcha manual e iniciar el cierre automático hacia el primer punto. No requiere RB ni una acción de la GUI. |
+| B o una segunda pulsación de LB | Detener el cierre automático. No se reanuda por sí solo. |
+| Menu mantenido 2 s | Solicitar calibración de la IMU y un nuevo cero de navegación, con el carrito quieto y la ruta vacía. |
+| View + X mantenidos aproximadamente 1 s | Vaciar la ruta con el carrito detenido y la palanca centrada; conserva la pose. |
 
-- Guardarla en el navegador para volver a seleccionarla desde la biblioteca
-  local de rutas. Ese almacenamiento pertenece al navegador y al origen de
-  la página; la biblioteca del hub y la del ESP32 son independientes.
-- Descargarla como archivo JSON e importarla después, incluso desde otro
-  navegador, computadora o celular. Esta es también la forma de trasladar
-  una ruta del hub público al panel local del carrito.
+1. Deja la IMU fija al chasis, el carrito horizontal e inmóvil y el mando
+   conectado. Con la ruta vacía, mantén **Menu** dos segundos y espera la
+   calibración y la referencia de navegación válidas. Para repetir este
+   comienzo con una ruta existente, vacíala antes con **View + X**.
+2. Conduce con **RB + A**. Pulsa **X** en el inicio y en cada posición que
+   quieras guardar. La respuesta indica si el punto se aceptó o por qué se
+   rechazó; si falla, repite la pulsación antes de mover el carrito. Registra
+   al menos dos puntos para poder solicitar el cierre.
+3. Termina en el **último punto guardado**, suelta la palanca al centro y
+   pulsa **LB**. El programa revoca la marcha manual y espera la quietud
+   antes de iniciar el cierre. No vuelvas manualmente al primer punto.
+4. El carro se orienta hacia el inicio, recorre el **tramo directo del último
+   punto al primero** y recupera la orientación guardada con el primer X.
+   El recorrido manual enseñado y este cierre forman el circuito completo.
+   El tramo de cierre debe estar libre de obstáculos: el LiDAR todavía no
+   interviene en esta navegación.
+5. **B**, otra pulsación de **LB**, mover la palanca o perder la supervisión del mando
+   interrumpen el movimiento. El cierre no depende de mantener RB ni de
+   conservar visible o conectada la GUI.
 
-Una ruta guardada necesita al menos dos puntos distintos. Se admiten hasta
-256 puntos, coordenadas entre −1000 y 1000 metros y archivos JSON de hasta
-256 KiB. Dos puntos consecutivos no pueden tener la misma posición.
-Los datos incompatibles se rechazan, incluida una versión o referencia de
-mapa diferente.
+No se repite toda la ruta enseñada ni se recorre en orden inverso. El mapa
+representa los puntos enseñados en **verde** y el cierre directo mediante
+una **línea punteada**. Identifica el inicio, el último punto y la orientación
+inicial. El cierre es virtual: no añade un punto 33 a la lista.
 
-Formato del archivo:
+La pose fusionada usa los cuatro encoders y el giroscopio Bosch BMI088.
+Se conservan las medidas del equipo: llantas de 68 mm, separación de 200 mm
+y conversión provisional de 1132.1 cuentas por vuelta. Las coordenadas están
+en metros respecto al origen de navegación: X hacia el frente inicial,
+Y a su izquierda y giro positivo antihorario. La vista representa el frente
+hacia arriba. La precisión física debe comprobarse sobre el piso; la pose
+estimada no compensa por sí sola el deslizamiento ni la deriva del giroscopio.
 
-```json
-{
-  "schema": "acar-route",
-  "version": 1,
-  "name": "Recorrido de prueba",
-  "frame": {
-    "id": "local-map",
-    "units": "m",
-    "origin": "start"
-  },
-  "points": [
-    { "x": 0, "y": 0 },
-    { "x": 2, "y": 0 },
-    { "x": 2, "y": 1 }
-  ]
-}
-```
+### Ruta autoritativa y reconexión
 
-El archivo conserva el orden de los puntos, el nombre, las unidades y la
-referencia. Tras reiniciar la odometría o cambiar el origen del mapa,
-hay que volver a alinear la posición y el rumbo del carrito con la ruta
-antes de utilizarla físicamente. Guardar el JSON no recupera esa alineación
-por sí mismo.
+El STM32 conserva hasta **32 puntos en RAM**, con coordenadas limitadas a
+±3 metros por eje. La ruta no pertenece a una
+pestaña ni al ESP32: conducir, detenerse o reconectar el ESP32 o la GUI no la
+borra. Reiniciar o quitar alimentación al STM32 pierde esa RAM. La GUI no
+importa automáticamente ningún borrador anterior.
 
-### Captura desde Xbox
+El ESP32 publica una **instantánea completa y atómica** en `snapshot.route`,
+con los puntos, cantidad, orientación inicial, revisión, secuencia, tiempo,
+identidad de arranque/origen/sesión y antigüedad. R1/V1 transportan la ruta
+entre STM32 y ESP32. El receptor y el visor verifican su integridad; el visor
+comprueba FNV-1a de 32 bits antes de reemplazar el mapa. El checksum usa
+palabras de 32 bits en orden little-endian:
+`boot_id, frame_seq, car_session, revision, count, home_heading_mdeg, flags`
+y después cada par X/Y en milímetros; los valores negativos usan complemento
+a dos. `seq`, `time_ms` y `age_ms` son observaciones de frescura y no forman
+parte del checksum.
 
-Con el firmware de navegación en ambas placas, conecta la GUI mediante el
-receptor ESP-NOW por USB y activa **Grabar X**. También se conservan las
-alternativas USB ST-LINK y Wi-Fi con sus perfiles compatibles.
-Cada pulsación de X añade la posición
-estimada del carrito en ese instante; mantener X no repite puntos. A, B, RB
-y Y conservan sus funciones de manejo. La grabación comienza desactivada y
-se pausa si cambian la conexión o el origen, faltan datos válidos durante
-cinco segundos, se pierden
-eventos o se edita la ruta. Los eventos retenidos ya observados no se
-incorporan al activar la grabación.
+Así, conectar la GUI después de enseñar los puntos recupera la lista completa,
+sin reproducir pulsaciones X ni activar un conmutador de grabación. W1 informa
+solo la última respuesta autoritativa a X: no reconstruye la ruta. Sus
+identificadores de orden no tienen que ser consecutivos.
 
-Al activar Grabar X se toma la última pose como referencia: espera una
-muestra posterior antes de pulsar X. Los eventos cuya pose sea igual o
-anterior a esa referencia se descartan. Es una barrera de muestras; no una
-sincronización absoluta entre los relojes de navegador, ESP32 y STM32.
-La posición instantánea conserva su vencimiento de 500 ms. «Grabando X»
-permanece activo entre publicaciones normales y admite hasta cinco segundos
-de antigüedad de entrega; esto solo afecta a la edición de rutas. Cada W1
-aceptado debe conservar su lectura original de hasta 150 ms, CRC válido,
-sesión, origen y orden correctos. Las órdenes de configuración e inicio
-desde la GUI mantienen su requisito de telemetría de menos de 600 ms y
-la supervisión del movimiento conserva sus propios plazos. Desconectar la fuente sí pausa la
-captura y reconectar no vuelve a activarla automáticamente.
+Si se interrumpen los datos o falta una instantánea completa, el visor
+conserva la **última ruta recibida**, marcada como antigua, y la última
+posición conocida. No representa ese respaldo visual como datos actuales.
+Una instantánea nueva válida con cantidad cero sí muestra la ruta vacía,
+porque confirma el borrado en el carrito. Los datos corruptos, atrasados o
+de referencias retiradas no sustituyen la ruta válida.
 
-El panel confirma el número del último punto añadido. Una pulsación
-rechazada no crea un waypoint: muestra la causa y pide repetir X antes de
-mover el carrito. Los puntos aceptados conservan el borrador del navegador;
-al terminar, usa **Guardar** para la biblioteca o **Exportar** para obtener
-un archivo JSON.
+Cerrar la GUI, cambiar de pestaña o desconectar el receptor no envía STOP ni
+heartbeat a una misión del Xbox. La prueba de un metro iniciada por esta GUI
+conserva su supervisión propia y su parada al perderla. Los límites de
+configuración y movimiento siguen en el STM32; conservar datos visibles no
+autoriza una orden de movimiento.
 
-La lectura USB admite LF y CRLF, incluso divididos entre paquetes. Las
-actualizaciones de posición modifican solo la flecha; el mapa y los puntos
-se reconstruyen al editar o cambiar la vista.
+### Respaldo del editor anterior
 
-La estimación usa cuatro encoders, llantas de 68 mm y separación de 200 mm,
-medidas por el equipo; conserva provisionalmente 1132.1 cuentas/vuelta.
-X inicial apunta al frente, Y a la izquierda y el giro positivo es antihorario.
-El perfil `autonomous-imu` publica la posición fusionada de encoders e IMU;
-los perfiles de odometría anteriores publican solo la estimación de ruedas.
-Ambos requieren verificar distancias y giros en el piso, calibrar cada
-encoder y considerar deslizamiento.
-La flecha del mapa aparece con una posición aceptada de menos de cinco
-segundos y origen compatible; ese plazo de presentación no concede permiso
-de movimiento.
-
-Un borrador vacío puede vincularse al origen actual. Para añadir capturas
-a una ruta ya dibujada o cargada, **Alinear origen** exige confirmar que
-ambos sistemas de coordenadas coinciden; no transforma ni corrige los puntos.
-El JSON conserva `frame.pose_origin` cuando existe. La biblioteca y el
-borrador se guardan por navegador y origen web; exporta JSON para moverlos
-entre localhost, hub.kimi3d.com y la página directa del ESP32.
-
-### Recorrido de ida y vuelta con Pure Pursuit
-
-La sección **LiDAR → Waypoints** conserva el editor y añade
-**Preparar ruta**, **Seguir ruta** y **Detener**. El recorrido usa la posición
-fusionada de encoders e IMU del STM32. El LiDAR no dirige esta prueba.
-
-1. Con una referencia de navegación válida, activa **Grabar X** y conduce
-   manualmente. El primer X guarda la posición y la orientación exacta de ese
-   checkpoint; los demás X guardan puntos de paso. Guarda o exporta la ruta.
-2. Regresa manualmente al primer punto y pulsa **B** para desarmar la marcha manual. Preparar
-   requiere estar a menos de 0.15 m del inicio y orientado hacia el primer tramo,
-   con diferencia máxima de 60°. No se pone el origen en cero automáticamente.
-3. Para rutas dibujadas o antiguas sin orientación inicial, sitúa el carro en
-   el primer punto y pulsa **Fijar orientación inicial**. Una ruta de otro
-   arranque u origen requiere la confirmación explícita **Alinear origen**;
-   esa confirmación no transforma sus coordenadas.
-4. Pulsa **Preparar ruta**. La GUI envía los puntos, velocidad, anticipación
-   y orientación inicial, espera cada confirmación y compara el checksum que
-   devuelve el STM32. La carga no mueve los motores.
-5. Mantén **RB** con la palanca centrada y A/B/X sueltos. Pulsa **Seguir ruta**
-   en la GUI o **LB** en el Xbox. El carro sigue los puntos de ida, gira,
-   recorre la ruta en sentido inverso y recupera la orientación del primer X.
-   Si la ruta ya termina a menos de 3 cm del inicio, completa esa vuelta y
-   alinea el ángulo inicial, sin repetir el recorrido en sentido inverso.
-   Soltar RB, pulsar B o **Detener** interrumpe la marcha.
-
-Los inicios desde la GUI requieren mantenerla visible y envían heartbeat
-cada 100 ms. Los inicios con LB dependen del mando y pueden continuar con
-la GUI oculta; abrir la GUI no adopta una marcha ajena. Ambos modos conservan
-las paradas del firmware por pérdida de supervisión o sensores no válidos.
-No hay reinicio automático. Cada inicio exige telemetría coincidente N1/Q1
-de menos de 600 ms; mostrar una última lectura durante cinco segundos no
-otorga permiso de movimiento.
-
-Se admiten 2–32 puntos dentro de ±3 m por eje, segmentos de al menos 1 mm y
-longitud de ida de 0.06–5 m. Los valores iniciales son 0.08 m/s y anticipación
-de 0.20 m; los rangos son 0.02–0.12 m/s y 0.10–0.50 m. El tiempo estimado
-de ida y vuelta más 20 s debe caber en el límite de 180 s. La GUI bloquea
-la edición y la captura con X durante la carga y el recorrido. Editar una
-ruta preparada la invalida localmente y solicita retirarla del carrito,
-mostrando si falta confirmar esa operación. Armar o mover manualmente también
-invalida la ruta cargada en el STM32: prepara de nuevo después de volver al inicio.
-
-Guardar, cargar, editar y conectar la GUI no arman motores. La precisión
-física del recorrido y del regreso debe comprobarse en el piso; los ensayos
-automatizados verifican el protocolo y las condiciones de ejecución.
+El editor anterior y sus pruebas permanecen en el repositorio, pero ya no
+se montan en la interfaz. La biblioteca y el borrador locales, incluido el
+respaldo recuperado de seis puntos, permanecen intactos: el visor actual
+no los lee, modifica ni carga en el STM32. Las instrucciones antiguas de
+**Grabar X**, **Guardar/Exportar**, **Preparar ruta** y **Seguir ruta**
+corresponden a esa etapa y ya no son el procedimiento operativo.
 
 ## Firmware
 
 El firmware está en
 https://github.com/Alfonso-Villarreal-de-la-Garza/a-car-firmware.
 La etiqueta `before-kimi3d-hub` conserva el estado anterior a la separación.
-La vista PID necesita la línea adicional `pid` documentada en ese repositorio.
-Con versiones anteriores, la telemetría existente sigue disponible.
+El conjunto de firmware del flujo actual es:
+
+| Equipo | Perfil o revisión |
+| --- | --- |
+| STM32 | `autonomous-imu`, captura de puntos y cierre autónomo a bordo. |
+| ESP32 del carrito | Revisión 28, Bluetooth del Xbox y transporte ESP-NOW. |
+| ESP32 receptor USB | Revisión 4, puente ESP-NOW hacia la GUI local. |
+
+La GUI no necesita guardar o cargar una ruta para iniciar desde el Xbox.
+La vista PID conserva su línea `pid`, sus ganancias ajustables y la prueba
+de un metro por separado. Con firmware anterior, la telemetría compatible
+puede seguir apareciendo; eso no demuestra que incluya el flujo Xbox actual.
 
 ## Desarrollo y publicación
 
@@ -349,5 +314,6 @@ Para desarrollo, usar `npm run dev`. Para publicar, ejecutar
 `npx wrangler login` y `npm run deploy`.
 
 El Worker y el dominio están definidos en `wrangler.jsonc`.
-El manejo manual corresponde al Xbox. La GUI conserva la prueba de un metro
-y añade el recorrido de ida y vuelta con supervisión y configuración explícitas.
+El manejo manual y el cierre autónomo del recorrido corresponden al Xbox.
+Waypoints es un visor; el panel PID conserva la configuración de ganancias
+y su prueba independiente de un metro.

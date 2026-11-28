@@ -7,6 +7,7 @@ import { ImuTracker } from "../public/imu.js";
 import { NavigationRecorder } from "../public/navigation.js";
 import { parseDiagnosticFrame } from "../public/diagnostics.js";
 import { remoteWire } from "../public/remote-control.js";
+import { RouteSnapshotTracker, routeSnapshotChecksum } from "../public/route-viewer.js";
 
 const fixture = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8").trimEnd().split(/\r?\n/);
 const diagnostic = { ...parseDiagnosticFrame(fixture("diagnostic_wire.txt")[0]), age_ms: 100 };
@@ -59,6 +60,21 @@ test("ESP-NOW envelope strictly validates bounds, receiver identity, age and exi
   assert.ok(parseEspNowEnvelope(prefix + " ".repeat(ESP_NOW_MAX_LINE_BYTES - prefix.length)));
   assert.equal(parseEspNowEnvelope(prefix + " ".repeat(ESP_NOW_MAX_LINE_BYTES - prefix.length + 1)), null);
   assert.equal(parseEspNowEnvelope(wire(snapshot({ padding: "é".repeat(1800) }))), null);
+});
+
+test("full route snapshots arrive atomically with independent age and are not replayed from duplicate publications", () => {
+  let now = 0; const tracker = new RouteSnapshotTracker({ clock: () => now }), seen = [];
+  const route = { boot_id: 91, frame_seq: 1, car_session: 42, revision: 4, seq: 10, time_ms: 1234, count: 32,
+    home_heading_mdeg: 0, flags: 1, age_ms: 150, points_mm: Array.from({ length: 32 }, (_, i) => [i * 20, 0]) };
+  route.checksum32 = routeSnapshotChecksum(route);
+  const bridge = startEspNowTelemetry({ clock: () => now, setTimeoutImpl: () => 1, clearTimeoutImpl() {},
+    onRoute(value, age, options) { seen.push([value, age, options]); if (value) tracker.accept(value, age, options); else tracker.disconnect(); } });
+  const value = wire(snapshot({ route }), { transport_age_ms: 300 }); bridge.acceptLine(value);
+  assert.equal(seen.length, 1); assert.equal(seen[0][1], 300); assert.deepEqual(seen[0][2], { carSession: 42 });
+  assert.equal(tracker.view().ageMs, 450); assert.equal(tracker.route.count, 32);
+  now = 400; bridge.acceptLine(value); assert.equal(seen.length, 1); assert.equal(tracker.view().ageMs, 850);
+  bridge.acceptLine(wire(snapshot({ sequence: 8, route: null }), { transport_age_ms: 300 }));
+  assert.equal(seen.length, 2); assert.equal(tracker.view().route.count, 32); assert.equal(tracker.view().held, true); bridge.stop();
 });
 
 test("fragmented USB JSON is bounded independently from default 512-byte firmware lines", () => {

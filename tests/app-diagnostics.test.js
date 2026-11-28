@@ -78,8 +78,8 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
     }; },
     updatePidView(frame) { captures.pid = frame; captures.pidUpdates++; },
     clearPidView() { captures.pid = null; captures.pidPresentation = null; captures.pidClears++; },
-    mountWaypointEditor() {
-      let presentationCleared = false;
+    mountRouteViewer() {
+      let presentationCleared = false, observedRoute = null;
       const displayedSample = (now = clock.now) => {
         const pose = waypoint ? validatePose(waypoint.pose) : navigation?.pose;
         const ageMs = waypoint ? (waypoint.ageMs ?? 0) + now - (waypoint.observedAt ?? 0)
@@ -95,7 +95,10 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
         acceptDrops: value => navigation.acceptDrops(value),
         acceptNavigation: (value, options = {}) => navigation.acceptNavigation(value, clock.now, options),
       };
-      return { ...Object.fromEntries(["onSourceDisconnect", "acceptPose", "acceptCapture", "acceptDrops", "acceptNavigation"]
+      return { acceptRoute(...args) { (captures.routes ||= []).push(args); if (args[0] !== null) observedRoute = args[0]; },
+        getRouteSnapshot: () => observedRoute,
+        acceptPath(...args) { (captures.paths ||= []).push(args); },
+        ...Object.fromEntries(["onSourceDisconnect", "acceptPose", "acceptCapture", "acceptDrops", "acceptNavigation"]
         .map(name => [name, (...args) => {
           captures.navigation.push({ name, args }); const result = forward?.[name](...args);
           const poseResult = result?.kind ? result : result?.pose;
@@ -147,7 +150,7 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
     prepareDisplayedReferenceZero(...args) { const plan = super.prepareDisplayedReferenceZero(...args); return plan.ok ? { ...plan, commit: () => false } : plan; }
   };
   const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
-    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, remoteClient, autonomyRun, applyPidGains, sendRemoteConfiguration, writeRemoteCommand, renderRemoteControls, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
+    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, remoteClient, autonomyRun, applyPidGains, sendRemoteConfiguration, writeRemoteCommand, renderRemoteControls, routeCallbacks: snapshotCallbacks, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
   const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
   const advanceTo = now => {
     for (;;) {
@@ -375,6 +378,39 @@ test("four top tabs select one pane and preserve the local Reset action", () => 
   assert.equal(h.get("odometry-view").hidden, false);
   assert.match(html, /id="zero-reference"[^>]*title="Cero de vista/);
   assert.match(html, /id="zero-reference"[^>]*>Reset<\/button>/);
+});
+
+test("Waypoints mounts only the Xbox route viewer and forwards full snapshots without route commands", () => {
+  assert.match(source, /mountRouteViewer\(document\.getElementById\("waypoint-editor"\)\)/);
+  assert.doesNotMatch(source, /mountWaypointEditor\(|new PursuitRun\(|mountPursuitControls\(/);
+  const h = harness(); h.api.connectEsp32();
+  const route = { count: 32, points_mm: [[0, 0]] };
+  h.captures.wireless.onRoute(route, 300, { carSession: 42 });
+  assert.deepEqual(h.captures.routes, [[route, 300, { carSession: 42 }]]);
+  assert.equal(h.api.remoteClient.requestNumber, 0);
+});
+
+test("global visual Reset is blocked while a fresh Xbox autonomous mission is active", () => {
+  const h = harness({ waypoint: zeroWaypoint() }); h.api.setMode("serial"); h.api.consume(imuFrame()); wheelLines().forEach(h.api.consume);
+  h.api.autonomyRun.record = { state: 1 }; h.api.autonomyRun.expiresAt = 600;
+  assert.equal(h.api.zeroReferences(), false); assert.match(h.get("status").textContent, /Detén y desarma/);
+  assert.equal(h.api.getReferenceState().wheelReference, null); assert.equal(h.api.getReferenceState().imuReference, null);
+  h.clock.now = 1000; assert.equal(h.api.zeroReferences(), false, "an expired active report cannot establish that Xbox navigation stopped");
+});
+
+test("global Reset cannot change the view reference of a stored or held Xbox route, including pending start", () => {
+  const h = harness({ waypoint: zeroWaypoint() }); h.api.setMode("serial"); h.api.consume(imuFrame()); wheelLines().forEach(h.api.consume);
+  const callbacks = h.api.routeCallbacks("espnow");
+  const initialReset = h.api.zeroReferences(); assert.equal(initialReset, true, h.get("status").textContent);
+  const before = h.api.getReferenceState().imuReference;
+  callbacks.onRoute({ count: 2, revision: 3 }, 0, { carSession: 42 });
+  h.api.autonomyRun.record = { state: 3 }; h.api.autonomyRun.expiresAt = 600;
+  assert.equal(h.get("zero-reference").disabled, true);
+  assert.equal(h.api.zeroReferences(), false); assert.match(h.get("status").textContent, /View \+ X.*Menu/);
+  assert.equal(h.api.getReferenceState().imuReference, before);
+  callbacks.onRoute(null, 0, { carSession: 42 }); assert.equal(h.api.zeroReferences(), false, "an incomplete snapshot retains the same stored-route guard");
+  callbacks.onRoute({ count: 0, revision: 4 }, 0, { carSession: 42 });
+  assert.equal(h.api.zeroReferences(), true, "an authoritative clear restores normal visual Reset after the existing standstill guards");
 });
 
 test("actual GUI decodes fragmented ESP-NOW USB and expires wheel, diagnostic and IMU data independently", () => {

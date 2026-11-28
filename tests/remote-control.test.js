@@ -352,3 +352,12 @@ test("fresh configuration dispatches immediately through the existing ACK path",
   h.client.acceptAck(ack(1, REMOTE_OP.IMU_CALIBRATE));
   await pending; assert.equal(h.client.busy, false);
 });
+
+test("observing an Xbox mission never sends GUI heartbeat or STOP on hide/disconnect or an old active flag", async () => {
+  const h = harness(); h.run.accept(n1({ state: 1, flags: 23 }));
+  h.run.setHidden(true); await h.run.heartbeat(); h.run.disconnect(); assert.equal(h.writes.length, 0);
+  const j = harness(); j.client.heartbeatBinding = { carSession: 12, bootId: 42, request: 99, op: REMOTE_OP.PATH_START };
+  j.run.active = true; j.run.runBinding = "12:42";
+  j.run.setHidden(true); await j.run.heartbeat(); j.run.disconnect();
+  assert.equal(j.writes.length, 0); assert.equal(j.client.heartbeatBinding.op, REMOTE_OP.PATH_START, "a 1m observer cannot release a different lease");
+});

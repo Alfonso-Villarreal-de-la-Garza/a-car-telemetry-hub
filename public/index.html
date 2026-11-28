@@ -233,6 +233,13 @@
     .waypoint-selection select { max-width: 7rem; }
     .waypoint-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .12rem .45rem; font-size: .68rem; color: var(--muted); line-height: 1.25; }
     .waypoint-footer [role="status"] { grid-column: 1 / -1; }
+    .route-viewer { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .3rem; width: 100%; min-width: 0; min-height: 0; height: 100%; padding: .4rem; background: #fff; }
+    .route-viewer-heading, .route-viewer-footer { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem .6rem; min-width: 0; color: var(--muted); font-size: .7rem; }
+    .route-viewer-heading > span { flex: 1 1 17rem; }
+    .route-viewer-heading button { padding: .2rem .45rem; min-height: 1.6rem; font-size: .7rem; }
+    .route-viewer > svg { display: block; width: 100%; height: 100%; min-height: 0; border: 1px solid var(--border); border-radius: .4rem; touch-action: none; cursor: grab; }
+    .route-viewer-footer [role="status"] { flex: 1 1 100%; color: var(--accent); overflow-wrap: anywhere; }
+    .route-viewer-footer[data-state="stale"] { color: var(--muted); }
     .pursuit-controls { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; min-width: 0; padding-top: .25rem; border-top: 1px solid var(--border); }
     .pursuit-controls input[type="number"] { width: 3.6rem; }
     .pursuit-controls > [role="status"] { flex: 1 1 12rem; font-size: .66rem; color: var(--accent); overflow-wrap: anywhere; }
@@ -626,7 +633,7 @@
           </div>
           <div class="lidar-view" id="lidar-map-view">
             <div id="mapping-panel" role="tabpanel" aria-labelledby="map-view-tab"></div>
-            <div id="waypoint-editor" role="tabpanel" aria-labelledby="waypoint-view-tab" aria-label="Editor de rutas en metros" hidden></div>
+            <div id="waypoint-editor" role="tabpanel" aria-labelledby="waypoint-view-tab" aria-label="Recorrido guardado en el carrito, solo lectura" hidden></div>
           </div>
         </article>
         <article class="lidar" aria-labelledby="lidar-live-title">

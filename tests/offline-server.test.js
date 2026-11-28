@@ -35,7 +35,7 @@ test("offline server serves the full local module graph with UTF-8 MIME and no c
       pending.push(new URL(match[1], "http://localhost" + path).pathname);
     }
   }
-  for (const module of ["/app.js", "/espnow.js", "/wireless.js", "/imu.js", "/navigation.js", "/waypoints.js", "/remote-control.js", "/autonomy-ui.js", "/lidar-odometry.js", "/lidar-map-localization.js", "/lidar-map-localization-client.js", "/lidar-map-localization-worker.js"])
+  for (const module of ["/app.js", "/espnow.js", "/wireless.js", "/imu.js", "/navigation.js", "/waypoints.js", "/route-viewer.js", "/remote-control.js", "/autonomy-ui.js", "/lidar-odometry.js", "/lidar-map-localization.js", "/lidar-map-localization-client.js", "/lidar-map-localization-worker.js"])
     assert.ok(seen.has(module), `offline module missing: ${module}`);
   const head = await get("/", "HEAD"); assert.equal(head.status, 200); assert.equal(head.body, "");
   assert.equal(head.headers["content-length"], home.headers["content-length"]);
