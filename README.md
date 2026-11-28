@@ -232,6 +232,12 @@ haya terminado: comprueba la telemetría resultante (`I1`: flags 31,
 calibración 2 y fallo 0; `P1`: válido). Si todavía aparece «IMU sin calibrar»,
 espera la calibración válida antes de enseñar la ruta.
 
+La edad del último evento HID indica cuándo la aplicación recibió un nuevo
+evento del mando; no mide por sí sola la vigencia del enlace Bluetooth.
+Un botón mantenido puede seguir pulsado mientras esa edad aumenta. La
+revisión 30 candidata separa ambos criterios para gestos y supervisión
+autónoma, y todavía requiere comprobarlos físicamente.
+
 No se repite toda la ruta enseñada ni se recorre en orden inverso. El mapa
 representa los puntos enseñados en **verde** y el cierre directo mediante
 una **línea punteada**. Identifica el inicio, el último punto y la orientación
@@ -301,7 +307,7 @@ El conjunto de firmware del flujo actual es:
 | Equipo | Perfil o revisión |
 | --- | --- |
 | STM32 | `autonomous-imu`, captura de puntos y cierre autónomo a bordo. |
-| ESP32 del carrito | Revisión 29 candidata, pendiente de carga y verificación; Bluetooth del Xbox y transporte ESP-NOW. |
+| ESP32 del carrito | Revisión 30 candidata, pendiente de validación física; Bluetooth del Xbox y transporte ESP-NOW. |
 | ESP32 receptor USB | Revisión 4, puente ESP-NOW hacia la GUI local. |
 
 La GUI no necesita guardar o cargar una ruta para iniciar desde el Xbox.
