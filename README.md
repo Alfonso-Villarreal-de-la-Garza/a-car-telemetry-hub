@@ -194,6 +194,49 @@ Los únicos botones del visor ajustan la cámara: **Ajustar vista**, **+** y **�
 La rueda acerca o aleja y arrastrar desplaza la vista; ninguna de esas acciones
 cambia los puntos. El panel conserva el fondo blanco y la disposición sin scroll.
 
+### Rutas largas y avisos de solo lectura
+
+La ampliación para el STM32 y ESP32 revisión 31 admite **32 puntos**, coordenadas
+de **±100 m por eje**, hasta **200 m de polilínea enseñada** y un **cierre directo
+de hasta 100 m**. Estos son límites del perfil, no precisión acreditada ni una
+prueba física de recorridos largos. Requiere cargar ambos firmwares compatibles;
+el receptor USB revisión 4 conserva el mismo protocolo.
+
+El visor muestra **N/32 puntos confirmados** únicamente cuando llega una
+instantánea autoritativa completa y válida. Una respuesta X aceptada no suma
+puntos por su cuenta. Un rechazo se presenta como **X rechazado**, con el
+motivo y la cantidad realmente confirmada. Los motivos nuevos distinguen
+**fuera del área de ±100 m** y **longitud enseñada superior a 200 m**. El aviso
+permanece durante las pausas de telemetría hasta otro evento, un borrado
+confirmado o un cambio de referencia; repetir el mismo W1 no revive un aviso
+retirado ni añade puntos.
+
+El consejo de LB es solo una observación: puede mostrar que falta un segundo
+punto, que el cierre excede 100 m, que el carrito está a más de 15 cm del último
+punto, que la palanca/botones no están listos o que faltan sensores/mando
+vigentes. Los códigos de diagnóstico del último LB distinguen estos casos y
+separan una solicitud enviada de un inicio confirmado por el carrito. El
+vencimiento de permiso puede admitir una nueva solicitud LB explícita; otros
+fallos de navegación permanecen bloqueados. No se añade ningún botón de inicio
+ni se envían órdenes desde estos avisos.
+
+Las observaciones se conservan **cinco segundos** para evitar alternar textos
+con la cadencia de ESP-NOW. Siempre dicen «última observación»; cuando vencen
+se indica que se están confirmando condiciones. Ni los datos retenidos ni el
+mapa autorizan movimiento: se conservan las guardas estrictas del STM32/ESP32
+y los 600 ms para los comandos ya existentes de la GUI.
+
+**Ajustar vista** incluye la ruta y el robot si su pose es reciente y pertenece
+al mismo marco. Waypoints permite radio de cámara hasta 200 m y centro hasta
+±250 m, con cuadrícula de densidad acotada. El zoom y los límites propios del
+LiDAR continúan en 25 m; ampliar la cámara no cambia datos ni límites de control.
+
+`snapshot.boot.esp_version` identifica la revisión del ESP32. Si falta o es
+menor que 31, aparece **Firmware pendiente de actualizar** y no se anuncia el
+límite ampliado de 200 m como activo. Recibir versión 31 tampoco sustituye
+cargar el STM32 compatible ni una comprobación física. La ruta antigua sigue
+visible como respaldo aunque su firmware esté pendiente.
+
 ### Controles y secuencia de uso
 
 | Control | Acción actual |
@@ -253,8 +296,10 @@ estimada no compensa por sí sola el deslizamiento ni la deriva del giroscopio.
 
 ### Ruta autoritativa y reconexión
 
-El STM32 conserva hasta **32 puntos en RAM**, con coordenadas limitadas a
-±3 metros por eje. La ruta no pertenece a una
+El perfil ampliado conserva hasta **32 puntos en RAM**, con coordenadas limitadas
+a ±100 metros por eje y 200 m enseñados; LB limita el cierre directo a 100 m.
+El conjunto anterior seguía limitado a ±3 m y 5 m enseñados y necesita una
+actualización para usar el nuevo alcance. La ruta no pertenece a una
 pestaña ni al ESP32: conducir, detenerse o reconectar el ESP32 o la GUI no la
 borra. Reiniciar o quitar alimentación al STM32 pierde esa RAM. La GUI no
 importa automáticamente ningún borrador anterior.
@@ -306,8 +351,8 @@ El conjunto de firmware del flujo actual es:
 
 | Equipo | Perfil o revisión |
 | --- | --- |
-| STM32 | `autonomous-imu`, captura de puntos y cierre autónomo a bordo. |
-| ESP32 del carrito | Revisión 30 candidata, pendiente de validación física; Bluetooth del Xbox y transporte ESP-NOW. |
+| STM32 | `autonomous-imu`; extensión de rutas largas candidata, pendiente de carga y aceptación física. |
+| ESP32 del carrito | Revisión 31 candidata para rutas largas; la revisión 30 previa completó un cierre físico con el conjunto documentado. |
 | ESP32 receptor USB | Revisión 4, puente ESP-NOW hacia la GUI local. |
 
 La GUI no necesita guardar o cargar una ruta para iniciar desde el Xbox.

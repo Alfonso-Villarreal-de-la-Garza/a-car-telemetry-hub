@@ -1,4 +1,5 @@
 import { decodeRemoteWire, REMOTE_MAX_AGE_MS, REMOTE_OP } from "./remote-control.js";
+import { XBOX_ROUTE_LIMITS } from "./xbox-route-limits.js";
 const uint32 = value => Number.isInteger(value) && !Object.is(value, -0) && value >= 0 && value <= 0xffffffff;
 const signed32 = value => Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
 const newer = (value, previous) => value !== previous && ((value - previous) >>> 0) < 0x80000000;
@@ -17,7 +18,8 @@ export function parseAutonomyFrame(line) {
   const fields = decodeRemoteWire(line, "N1", keys.length, 256);
   if (!fields || !fields.slice(0, 7).every(uint32) || !fields.slice(7).every(signed32) || !fields[0] || !fields[1] ||
       fields[4] > 4 || fields[5] > 10 || fields[6] > 63 || Math.abs(fields[9]) > 180000 ||
-      Math.abs(fields[13]) > 180000 || fields[10] < 0 || fields[10] > 1000000) return null;
+      Math.abs(fields[7]) > 1000000000 || Math.abs(fields[8]) > 1000000000 || Math.abs(fields[13]) > 180000 || fields[10] < 0 || fields[10] > XBOX_ROUTE_LIMITS.metricMm ||
+      [11, 12, 16].some(index => Math.abs(fields[index]) > XBOX_ROUTE_LIMITS.metricMm)) return null;
   return Object.fromEntries(keys.map((key, index) => [key, fields[index]]));
 }
 const csvFields = ["host_ms", "stm_ms", "boot_id", "frame_sequence", "state", "reason", "fusion_valid", "imu_calibrated", "x_m", "y_m", "heading_deg", "goal_m", "progress_m", "remaining_m", "lateral_error_m", "heading_error_deg", "left_reference_rpm", "right_reference_rpm",

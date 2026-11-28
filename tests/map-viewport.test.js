@@ -108,3 +108,18 @@ test("invalid dimensions, coordinates and zoom factors cannot create nonfinite c
   assert.throws(() => fitMapViewport([], size, { padding: .5 }), RangeError);
   assert.throws(() => fitMapViewport([], size, { minRadius: 3, maxRadius: 1 }), RangeError);
 });
+
+
+test("extended waypoint camera bounds are opt-in and keep LiDAR default25m", () => {
+  const limits = { minRadius: .25, maxRadius: 200, maxCenter: 250 };
+  assert.equal(clampMapViewport({ radius: 180 }).radius, 25);
+  assert.deepEqual(clampMapViewport({ x: 300, y: -300, radius: 300 }, limits), { x: 250, y: -250, radius: 200 });
+  const view = fitMapViewport([{ x: -100, y: -100 }, { x: 100, y: 100 }], size, { limits });
+  near(view.radius, 115);
+  for (const point of [{ x: -100, y: -100 }, { x: 100, y: 100 }]) {
+    const pixel = mapViewToScreen(point, view, size, limits), back = mapScreenToView(pixel, view, size, limits);
+    near(back.x, point.x); near(back.y, point.y);
+  }
+  assert.equal(zoomMapViewport(view, .1, { x: 500, y: 300 }, size, limits).radius, 200);
+  assert.equal(zoomMapViewport(view, .1, { x: 500, y: 300 }, size).radius, 25);
+});

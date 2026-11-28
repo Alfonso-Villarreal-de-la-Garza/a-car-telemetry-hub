@@ -1,6 +1,7 @@
 import { REMOTE_OP, REMOTE_MAX_AGE_MS, decodeRemoteWire, remoteIdentityProblem } from "./remote-control.js";
 import { parseAutonomyFrame } from "./autonomy-ui.js";
 import { validateRoute } from "./routes.js";
+import { XBOX_ROUTE_LIMITS } from "./xbox-route-limits.js";
 
 export const PATH_PHASES = Object.freeze(["Sin recorrido", "Ida", "Giro de regreso", "Regreso", "Orientación inicial", "Completado", "Falla", "Detenido"]);
 const uint32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
@@ -12,8 +13,8 @@ const randomToken = () => ((globalThis.crypto?.getRandomValues?.(new Uint32Array
 export function parsePathFrame(wire) {
   const n = decodeRemoteWire(wire, "Q1", 18, 256);
   if (!n || !n.every((value, index) => [8, 9, 10, 17].includes(index) ? Number.isInteger(value) : uint32(value)) ||
-      !n[0] || !n[1] || n[4] > 2 || n[6] > 32 || n[7] > 31 || Math.abs(n[8]) > 3000 || Math.abs(n[9]) > 3000 ||
-      Math.abs(n[10]) > 1000000 || n[11] > 10000 || n[12] > 10000 || n[13] > 10000 || n[15] > 2 || n[16] > 7 || Math.abs(n[17]) > 180000) return null;
+      !n[0] || !n[1] || n[4] > 2 || n[6] > 32 || n[7] > 31 || Math.abs(n[8]) > XBOX_ROUTE_LIMITS.coordinateMm || Math.abs(n[9]) > XBOX_ROUTE_LIMITS.coordinateMm ||
+      Math.abs(n[10]) > 1000000 || n[11] > XBOX_ROUTE_LIMITS.metricMm || n[12] > XBOX_ROUTE_LIMITS.metricMm || n[13] > XBOX_ROUTE_LIMITS.metricMm || n[15] > 2 || n[16] > 7 || Math.abs(n[17]) > 180000) return null;
   const keys = ["bootId", "frameSequence", "sequence", "timeMs", "mode", "token", "count", "segment", "targetXmm", "targetYmm",
     "curvatureMilli", "progressMm", "remainingMm", "goalDistanceMm", "checksum", "owner", "phase", "homeHeadingMdeg"];
   return Object.fromEntries(keys.map((key, index) => [key, n[index]]));

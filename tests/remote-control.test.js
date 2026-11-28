@@ -361,3 +361,10 @@ test("observing an Xbox mission never sends GUI heartbeat or STOP on hide/discon
   j.run.setHidden(true); await j.run.heartbeat(); j.run.disconnect();
   assert.equal(j.writes.length, 0); assert.equal(j.client.heartbeatBinding.op, REMOTE_OP.PATH_START, "a 1m observer cannot release a different lease");
 });
+
+
+test("N1 long-route telemetry permits200m signed metrics while rejecting incoherent bounds", () => {
+  const accepted = parseAutonomyFrame(n1({ xMm: 1000000000, yMm: -1000000000, goalMm: 200000, progressMm: -200000, lateralMm: 200000, remainingMm: 200000 }));
+  assert.equal(accepted.goalMm, 200000); assert.equal(accepted.progressMm, -200000);
+  for (const changes of [{goalMm:200001},{progressMm:-200001},{lateralMm:200001},{remainingMm:200001},{xMm:1000000001}]) assert.equal(parseAutonomyFrame(n1(changes)), null);
+});

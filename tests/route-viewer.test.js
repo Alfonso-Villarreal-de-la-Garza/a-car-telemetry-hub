@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mountRouteViewer, RouteSnapshotTracker, validateRouteSnapshot, routeSnapshotChecksum, parseRouteFeedback } from "../public/route-viewer.js";
+import { mountRouteViewer, RouteSnapshotTracker, validateRouteSnapshot, routeSnapshotChecksum, parseRouteFeedback, routeStartObservation } from "../public/route-viewer.js";
 import { remoteWire } from "../public/remote-control.js";
+import { mapViewToScreen, mapPlotGeometry } from "../public/map-viewport.js";
+import { XBOX_ROUTE_MAP_LIMITS } from "../public/xbox-route-limits.js";
 
 const route = (changes = {}) => {
   const value = { boot_id: 91, frame_seq: 1, car_session: 42, revision: 3, seq: 10, time_ms: 1000, count: 3,
@@ -37,7 +39,7 @@ test("complete route snapshots validate FNV words, count, identity and home with
   const source = route(); assert.deepEqual(validateRouteSnapshot(source), source);
   assert.notEqual(validateRouteSnapshot(source).points_mm, source.points_mm);
   for (const changes of [{ count: 33 }, { boot_id: 0 }, { revision: 0 }, { flags: 0 }, { home_heading_mdeg: 180001 },
-    { points_mm: [[0, 0]] }, { points_mm: [[0, 0], [500, 0], [500, 3001]] }, { age_ms: -1 }]) assert.equal(validateRouteSnapshot(route(changes)), null);
+    { points_mm: [[0, 0]] }, { points_mm: [[0, 0], [500, 0], [500, 100001]] }, { age_ms: -1 }]) assert.equal(validateRouteSnapshot(route(changes)), null);
   const corrupt = route(); corrupt.points_mm[1][0]++; assert.equal(validateRouteSnapshot(corrupt), null);
   const empty = route({ count: 0, flags: 0, home_heading_mdeg: 0, points_mm: [] }); assert.deepEqual(validateRouteSnapshot(empty), empty);
   const negative = route({ points_mm: [[-3000, 0], [0, -500], [3000, 1000]], home_heading_mdeg: -180000 });
@@ -73,7 +75,7 @@ test("capture feedback accepts noncontiguous command IDs and never creates route
     assert.equal(h.viewer.getRouteSnapshot(), null);
     assert.match(h.get("route-feedback").textContent, /duplicado/);
     h.viewer.acceptRoute(route()); h.viewer.acceptCapture(feedback(100));
-    assert.equal(h.viewer.getRouteSnapshot().count, 3); assert.match(h.get("route-feedback").textContent, /3 puntos guardados/);
+    assert.equal(h.viewer.getRouteSnapshot().count, 3); assert.match(h.get("route-feedback").textContent, /Confirmados 3\/32 puntos/);
     h.viewer.acceptCapture(feedback(100, 0, 4)); assert.doesNotMatch(h.get("route-feedback").textContent, /llena/);
   } finally { h.viewer.destroy(); }
 });
@@ -153,5 +155,114 @@ test("robot from a different boot/frame is labelled separately and is never plac
     h.viewer.acceptRoute(route()); h.viewer.acceptPose(pose({ boot_id: 92, frame_seq: 2 }));
     assert.match(h.get("route-pose").textContent, /referencia distinta/);
     assert.equal(h.all().filter(node => node.getAttribute("aria-label") === "Robot: última posición estimada").length, 0);
+  } finally { h.viewer.destroy(); }
+});
+
+
+const observedStatus = (changes = {}) => ({ bootId: 91, carSession: 42, firmwareVersion: 31,
+  manual: { connected: 1, ble_guard: 1, faults: 0, ack_age: 0, pad: [0, 0, 16, 0, 0, 0, 0, 0] },
+  control: { state: 0, faults: 0, valid: 15 }, ...changes });
+const navWire = (sequence = 10, changes = {}) => {
+  const value = { boot: 91, frame: 1, seq: sequence, time: 1000, state: 0, reason: 0, flags: 63,
+    x: 500, y: 0, heading: 0, goal: 0, progress: 0, lateral: 0, headingError: 0, left: 0, right: 0, remaining: 0, ...changes };
+  return remoteWire(`N1,${Object.values(value).join(',')}`);
+};
+
+test("100m coordinate boundaries and200m taught polylines are shown without truncation", () => {
+  const full = route({ points_mm: [[0, 0], [50000, 0], [100000, 0]] });
+  assert.deepEqual(validateRouteSnapshot(full), full);
+  assert.ok(validateRouteSnapshot(route({ points_mm: [[0, 0], [100000, 0], [0, 0]] })), '200m closed taught path');
+  assert.equal(validateRouteSnapshot(route({ points_mm: [[0, 0], [100001, 0], [0, 0]] })), null);
+  assert.equal(validateRouteSnapshot(route({ points_mm: [[0, 0], [100000, 100000], [0, 0]] })), null, '282m taught path');
+  const h = harness();
+  try { h.viewer.acceptRoute(full); assert.equal(h.all().filter(n => n.tag === 'circle').length, 3); assert.match(h.get('route-summary').textContent, /3\/32 puntos/); }
+  finally { h.viewer.destroy(); }
+});
+
+test("X range/length rejections persist without incrementing confirmed count or reviving after clear", () => {
+  const h = harness();
+  try {
+    h.viewer.acceptRoute(route({ count: 1, points_mm: [[0, 0]] }));
+    h.viewer.acceptCapture(feedback(30, 0, 8));
+    assert.match(h.get('route-feedback').textContent, /X rechazado.*±100 m.*1\/32/);
+    h.now(12000); assert.match(h.get('route-feedback').textContent, /±100 m/);
+    h.viewer.acceptCapture(feedback(31, 0, 9)); assert.match(h.get('route-feedback').textContent, /200 m/);
+    h.viewer.acceptRoute(route({ count: 0, points_mm: [], home_heading_mdeg: 0, flags: 0, revision: 4, seq: 11, time_ms: 1200 }));
+    assert.equal(h.viewer.acceptCapture(feedback(31, 0, 9)).kind, 'ignored'); assert.doesNotMatch(h.get('route-feedback').textContent, /X rechazado/);
+    h.viewer.acceptCapture(feedback(32)); assert.match(h.get('route-feedback').textContent, /X aceptado.*0\/32/);
+    assert.equal(h.viewer.getRouteSnapshot().count, 0, 'W1 cannot optimistically add a point');
+    h.viewer.acceptRoute(route({ count: 1, points_mm: [[0, 0]], revision: 5, seq: 12, time_ms: 1300 }));
+    assert.match(h.get('route-feedback').textContent, /1\/32/);
+    h.viewer.acceptRoute(route({ frame_seq: 2, revision: 1, seq: 1, time_ms: 1400, count: 0, points_mm: [], flags: 0, home_heading_mdeg: 0 }));
+    assert.equal(h.viewer.acceptCapture(feedback(40, 0, 8)).kind, 'ignored'); assert.doesNotMatch(h.get('route-feedback').textContent, /±100 m/);
+  } finally { h.viewer.destroy(); }
+});
+
+test("LB advisories use observable count, closure, last-point distance and fresh sensors without requiring RB", () => {
+  const two = route({ count: 2, points_mm: [[0, 0], [500, 0]] }), good = { route: two, routeFresh: true, pose: pose({ y_mm: 0 }), status: observedStatus(), navigation: { state: 0, reason: 0, flags: 63 } };
+  assert.match(routeStartObservation(good), /sin bloqueos visibles/);
+  assert.match(routeStartObservation({ ...good, route: route({ count: 1, points_mm: [[0, 0]] }) }), /2 puntos.*1\/32/);
+  assert.match(routeStartObservation({ ...good, pose: pose({ x_mm: 10000, y_mm: 0 }) }), /9.50 m.*0.15 m/);
+  assert.match(routeStartObservation({ ...good, route: route({ points_mm: [[-100000, 0], [0, 0], [100000, 0]] }) }), /cierre directo supera 100 m/);
+  assert.match(routeStartObservation({ ...good, routeFresh: false }), /retenidos/);
+  assert.match(routeStartObservation({ ...good, pose: null }), /posición reciente/);
+  assert.match(routeStartObservation({ ...good, navigation: { state: 4, reason: 6, flags: 63 } }), /Supervisión de motores/);
+  assert.match(routeStartObservation({ ...good, navigation: { state: 4, reason: 7, flags: 63 } }), /recuperación del permiso vencido/);
+  assert.match(routeStartObservation({ ...good, navigation: { state: 0, flags: 3 } }), /IMU/);
+  const moved = observedStatus(); moved.manual.pad[2] = 0;
+  assert.match(routeStartObservation({ ...good, status: moved }), /centra la palanca/);
+  for (const button of [1, 2]) { const status = observedStatus(); status.manual.pad[0] = button; assert.match(routeStartObservation({ ...good, status }), /Menu\/View/); }
+  assert.match(routeStartObservation({ ...good, status: observedStatus({ firmwareVersion: 30 }) }), /firmware pendiente/);
+});
+
+test("observational LB text holds five seconds through radio jitter without granting an action", () => {
+  const h = harness();
+  try {
+    h.viewer.acceptRoute(route({ count: 2, points_mm: [[0, 0], [500, 0]], age_ms: 0 }));
+    h.viewer.acceptPose(pose({ y_mm: 0 })); h.viewer.acceptStatus(observedStatus()); h.viewer.acceptAutonomy(navWire());
+    const notice = h.get('route-readiness').textContent; assert.match(notice, /Última observación.*sin bloqueos/);
+    for (const now of [500, 600, 800, 1200, 3000, 4999]) { h.now(now); assert.equal(h.get('route-readiness').textContent, notice); }
+    h.now(5000); assert.match(h.get('route-readiness').textContent, /confirmando condiciones.*no autorizan/);
+    assert.match(h.get('route-summary').textContent, /2\/32/);
+    h.viewer.onSourceDisconnect(); assert.match(h.get('route-readiness').textContent, /confirmando condiciones/);
+    assert.deepEqual(h.all().filter(n => n.tag === 'button').map(n => n.textContent), ['Ajustar vista', '+', '−']);
+  } finally { h.viewer.destroy(); }
+});
+
+test("clear and a new X retire old LB rejection without replaying repeated pad or W1", () => {
+  const h = harness(), rejected = observedStatus(); rejected.manual.pad = [0, 0, 16, 4, 80, 24, 0, 10];
+  try {
+    h.viewer.acceptRoute(route({ count: 1, points_mm: [[0, 0]], age_ms: 0 })); h.viewer.acceptStatus(rejected);
+    assert.match(h.get('route-readiness').textContent, /Último LB:.*dos puntos/);
+    h.viewer.acceptCapture(feedback(30, 0, 8));
+    h.viewer.acceptRoute(route({ count: 0, points_mm: [], home_heading_mdeg: 0, flags: 0, revision: 4, seq: 11, time_ms: 1200, age_ms: 0 }));
+    h.viewer.acceptStatus(rejected); assert.doesNotMatch(h.get('route-readiness').textContent, /Último LB/);
+    h.viewer.acceptNavigation({ pose: pose(), pose_age_ms: 0, events: [feedback(30, 0, 8)] });
+    assert.doesNotMatch(h.get('route-feedback').textContent, /X rechazado/);
+    h.viewer.acceptNavigation({ pose: pose({ seq: 11, time_ms: 1300 }), pose_age_ms: 0, events: [feedback(31)] });
+    h.viewer.acceptRoute(route({ count: 2, points_mm: [[0, 0], [500, 500]], revision: 6, seq: 12, time_ms: 1400, age_ms: 0 }));
+    h.viewer.acceptStatus(rejected); h.viewer.acceptAutonomy(navWire(11));
+    assert.doesNotMatch(h.get('route-readiness').textContent, /se necesitan al menos 2|Último LB/);
+  } finally { h.viewer.destroy(); }
+});
+
+test("waypoint camera fit includes a distant fresh robot, supports100m routes and ignores stale robot", () => {
+  const h = harness(), fit = () => h.all().find(n => n.textContent === 'Ajustar vista').emit('click');
+  try {
+    h.viewer.acceptRoute(route({ count: 1, points_mm: [[0, 0]] })); h.viewer.acceptPose(pose({ x_mm: 65000, y_mm: 0 })); fit();
+    const view = h.viewer.getViewport(), geometry = mapPlotGeometry(800, 380); assert.ok(view.radius > 25);
+    for (const p of [{ x: 0, y: 0 }, { x: 65, y: 0 }]) { const pixel = mapViewToScreen(p, view, { width: 800, height: 380 }, XBOX_ROUTE_MAP_LIMITS); assert.ok(pixel.y >= geometry.top && pixel.y <= geometry.top + geometry.size); }
+    h.now(600); fit(); assert.equal(h.viewer.getViewport().radius, .5, 'stale robot cannot affect fit');
+    h.viewer.acceptRoute(route({ count: 2, points_mm: [[-50000, 0], [50000, 0]], revision: 4, seq: 11, time_ms: 1500 })); fit(); assert.ok(h.viewer.getViewport().radius >= 57.49);
+    assert.ok(h.all().filter(n => n.tag === 'line').length < 100, 'large-scale grid stays bounded');
+  } finally { h.viewer.destroy(); }
+});
+
+test("missing or old ESP version shows a firmware warning and never claims expanded capacity active", () => {
+  const h = harness();
+  try {
+    h.viewer.acceptRoute(route()); assert.match(h.get('route-firmware').textContent, /Firmware pendiente/);
+    h.viewer.acceptStatus(observedStatus({ firmwareVersion: 30 })); assert.match(h.get('route-firmware').textContent, /pendiente/); assert.doesNotMatch(h.get('route-summary').textContent, /\/200/);
+    h.viewer.acceptStatus(observedStatus()); assert.match(h.get('route-firmware').textContent, /31\+/); assert.match(h.get('route-summary').textContent, /\/200/);
   } finally { h.viewer.destroy(); }
 });

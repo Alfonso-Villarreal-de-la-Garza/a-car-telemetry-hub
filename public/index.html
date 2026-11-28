@@ -239,6 +239,9 @@
     .route-viewer-heading button { padding: .2rem .45rem; min-height: 1.6rem; font-size: .7rem; }
     .route-viewer > svg { display: block; width: 100%; height: 100%; min-height: 0; border: 1px solid var(--border); border-radius: .4rem; touch-action: none; cursor: grab; }
     .route-viewer-footer [role="status"] { flex: 1 1 100%; color: var(--accent); overflow-wrap: anywhere; }
+    .route-viewer-footer #route-readiness { flex: 1 1 100%; overflow-wrap: anywhere; }
+    .route-viewer-footer #route-firmware { flex: 1 1 100%; font-size: .64rem; overflow-wrap: anywhere; }
+    .route-viewer-footer[data-capture-state="rejected"] #route-feedback { color: #a13e27; }
     .route-viewer-footer[data-state="stale"] { color: var(--muted); }
     .pursuit-controls { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; min-width: 0; padding-top: .25rem; border-top: 1px solid var(--border); }
     .pursuit-controls input[type="number"] { width: 3.6rem; }

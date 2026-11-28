@@ -46,7 +46,7 @@ export function validatePose(value) {
 export function validateCapture(value) {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       !["session", "seq", "pressed_ms", "reason", "boot_id", "frame_seq", "pose_seq", "pose_ms", "pose_age_ms"].every(key => uint32(value[key])) ||
-      !value.session || !flag(value.accepted) || value.reason > 3 || !coordinate(value.x_mm) || !coordinate(value.y_mm) || !heading(value.heading_mdeg)) return null;
+      !value.session || !flag(value.accepted) || value.reason > 9 || !coordinate(value.x_mm) || !coordinate(value.y_mm) || !heading(value.heading_mdeg)) return null;
   if (value.accepted && (value.reason !== 0 || !value.boot_id || !value.frame_seq || value.pose_age_ms > CAPTURE_POSE_MAX_AGE_MS)) return null;
   if (!value.accepted && (value.reason === 0 || value.x_mm !== 0 || value.y_mm !== 0 || value.heading_mdeg !== 0)) return null;
   return Object.fromEntries(["session", "seq", "pressed_ms", "accepted", "reason", "boot_id", "frame_seq", "pose_seq", "pose_ms", "x_mm", "y_mm", "heading_mdeg", "pose_age_ms"].map(key => [key, value[key]]));
@@ -60,7 +60,8 @@ export function parseCaptureFrame(line) {
   return n ? validateCapture(Object.fromEntries(["session", "seq", "pressed_ms", "accepted", "reason", "boot_id", "frame_seq", "pose_seq", "pose_ms", "x_mm", "y_mm", "heading_mdeg", "pose_age_ms"].map((key, index) => [key, n[index]]))) : null;
 }
 export function captureReason(reason) {
-  return ["Posición capturada", "Sin posición del carrito", "La posición del carrito está vencida", "La posición o la geometría del carrito no es válida"][reason] || "Captura no válida";
+  return ["Posición capturada", "Sin posición del carrito", "La posición del carrito está vencida", "La posición o la geometría del carrito no es válida",
+    "Ruta llena (32 puntos)", "Punto duplicado", "Recorrido activo", "La referencia cambió", "Fuera del área de ±100 m por eje", "La ruta supera 200 m enseñados"][reason] || "Captura no válida";
 }
 
 // Browser capture state never grants motion permission. Events are consumed

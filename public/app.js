@@ -863,13 +863,16 @@ function snapshotCallbacks(source) {
     onRemoteContext(snapshot, timing) {
       bindPidIdentity(snapshot, source);
       const bootId = snapshot.boot?.stm_boot_id;
-      remoteClient.setContext({ source, connected: mode === "serial" && serialBridgeActive,
+      const context = { source, connected: mode === "serial" && serialBridgeActive,
         carSession: snapshot.session, bootId, telemetrySequence: snapshot.sequence,
-        receivedAt: timing.receivedAt, ageMs: timing.ageMs, control: parseControlFrame(snapshot.lines[1]), manual: snapshot.manual });
+        receivedAt: timing.receivedAt, ageMs: timing.ageMs, control: parseControlFrame(snapshot.lines[1]), manual: snapshot.manual,
+        firmwareVersion: snapshot.boot?.esp_version };
+      remoteClient.setContext(context);
+      waypointEditor.acceptStatus?.(context, timing.ageMs ?? 0);
       renderRemoteControls();
     },
     onRemoteAck(wire, ageMs) { remoteClient.acceptAck(wire, ageMs); renderRemoteControls(); },
-    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); renderVehicleWirelessCaption(); renderRemoteControls(); },
+    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); waypointEditor.acceptAutonomy?.(wire, ageMs); renderVehicleWirelessCaption(); renderRemoteControls(); },
     onPath(wire, ageMs) { waypointEditor.acceptPath?.(wire, ageMs); renderRemoteControls(); },
     onRoute(value, ageMs, options) { waypointEditor.acceptRoute?.(value, ageMs, options); updateZeroReferenceButton(); },
     onSnapshot(snapshot, reset, timing = {}) {
