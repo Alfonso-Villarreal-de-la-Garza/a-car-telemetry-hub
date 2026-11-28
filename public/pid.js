@@ -16,16 +16,18 @@ const styles = `
   .pid-gain-editor input[aria-invalid="true"] { border-color:#b8322c; background:#fff7f5; }
   .pid-gain-range { color:var(--muted,#52647a); font-size:.66rem; white-space:nowrap; }
   .pid-gain-editor button { padding:.3rem .5rem; }
-  .pid-gain-editor p { margin:0; flex:1 1 18rem; font-size:.7rem; color:var(--muted,#52647a); }
+  .pid-gain-editor p { margin:0; flex:1 1 18rem; font-size:.7rem; color:var(--muted,#52647a); height:2.6em; line-height:1.3; overflow:hidden; }
   .pid-autonomy-host { min-height:0; }
   .pid-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:.35rem 1rem; }
   .pid-heading h2 { font-size:1.05rem; }
   .pid-heading p, .pid-explanation { margin:0; color:var(--muted,#52647a); font-size:.76rem; }
+  .pid-heading [data-pid-status] { flex:0 0 23rem; width:23rem; max-width:100%; height:2.6em; line-height:1.3; overflow:hidden; font-variant-numeric:tabular-nums; }
   .pid-table-wrap { min-width:0; overflow-x:auto; border:1px solid var(--border,#d7e1ec); border-radius:.7rem; }
-  .pid-table { width:100%; border-collapse:collapse; text-align:right; font-size:.8rem; font-variant-numeric:tabular-nums; }
+  .pid-table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:right; font-size:.8rem; font-variant-numeric:tabular-nums; }
   .pid-table caption { text-align:left; padding:.45rem .7rem; color:var(--muted,#52647a); font-size:.75rem; }
-  .pid-table th,.pid-table td { padding:.32rem .55rem; white-space:nowrap; border-top:1px solid var(--border,#d7e1ec); }
-  .pid-table th:first-child,.pid-table td:first-child { text-align:left; }
+  .pid-table th,.pid-table td { padding:.32rem .55rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-top:1px solid var(--border,#d7e1ec); }
+  .pid-table th:first-child,.pid-table td:first-child { text-align:left; width:8%; }
+  .pid-table th:last-child,.pid-table td:last-child { width:12%; }
   .pid-table thead { background:#f4f7fa; color:var(--muted,#52647a); }
   .pid-table tbody th { color:var(--accent,#08735d); }
   .pid-table [data-valid="false"] td { color:var(--muted,#52647a); }
@@ -78,6 +80,39 @@ function textValue(value, gain = false) {
   return (gain ? gainNumber : number).format(value);
 }
 
+const validityMessages = new WeakMap();
+const staleGainProblem = "Espera telemetría nueva de menos de 600 ms.";
+function setText(element, value) {
+  const text = String(value);
+  if (element.textContent !== text) element.textContent = text;
+}
+function setProperty(element, key, value) {
+  if (element[key] !== value) element[key] = value;
+}
+function setData(element, key, value) {
+  const text = String(value);
+  if (element.dataset[key] !== text) element.dataset[key] = text;
+}
+function setAttribute(element, key, value) {
+  const text = String(value);
+  if (element.getAttribute(key) !== text) element.setAttribute(key, text);
+}
+function renderPresentationState() {
+  if (!root || !latestFrame) return;
+  setData(root.querySelector(".pid-shell"), "state", presentationHeld ? "stale" : "live");
+  const status = root.querySelector("[data-pid-status]");
+  setText(status, presentationHeld
+    ? `Última lectura PID · edad ${Math.floor(presentationAgeMs / 1000)} s · hasta 5 s`
+    : "Telemetría PID activa · lecturas recientes");
+  for (const row of Object.values(tableRows)) {
+    setData(row, "state", presentationHeld ? "stale" : "live");
+    const valid = row.dataset.valid === "true";
+    const label = valid ? presentationHeld ? "Última válida" : "Válida" : "Sin dato";
+    const cell = row.querySelector('[data-pid-field="valid"]');
+    setText(cell, label); setProperty(cell, "title", label);
+  }
+}
+
 function queueDraw() {
   if (pendingDraw) return;
   pendingDraw = true;
@@ -125,18 +160,25 @@ function axisRange(values, includeZero = false) {
   return [low - padding, high + padding];
 }
 
+export function configurePidCanvas(target, width, height, devicePixelRatio = 1) {
+  const scale = Math.min(devicePixelRatio || 1, 2);
+  const pixelWidth = Math.round(width * scale);
+  const pixelHeight = Math.round(height * scale);
+  if (target.width !== pixelWidth) target.width = pixelWidth;
+  if (target.height !== pixelHeight) target.height = pixelHeight;
+  const context = target.getContext("2d");
+  if (context) context.setTransform(scale, 0, 0, scale, 0, 0);
+  return context;
+}
+
 function drawChart() {
   if (!canvas) return;
   const rectangle = canvas.getBoundingClientRect();
   if (rectangle.width < 20 || rectangle.height < 20) return;
   const width = rectangle.width;
   const height = rectangle.height;
-  const scale = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  const context = canvas.getContext("2d");
+  const context = configurePidCanvas(canvas, width, height, window.devicePixelRatio);
   if (!context) return;
-  context.scale(scale, scale);
   context.clearRect(0, 0, width, height);
   context.font = "11px system-ui, sans-serif";
 
@@ -340,15 +382,7 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
     setPresentationState({ ageMs = 0, held = false } = {}) {
       if (!latestFrame) return;
       presentationHeld = held; presentationAgeMs = ageMs;
-      root.querySelector(".pid-shell").dataset.state = held ? "stale" : "live";
-      root.querySelector("[data-pid-status]").textContent = held
-        ? `Última lectura PID · edad ${(ageMs / 1000).toFixed(1)} s · se conserva hasta 5 s`
-        : numeric(latestFrame.time) ? `Actualizado · reloj del STM32 ${number.format(latestFrame.time / 1000)} s` : "Telemetría PID recibida";
-      for (const row of Object.values(tableRows)) {
-        row.dataset.state = held ? "stale" : "live";
-        const valid = row.dataset.valid === "true";
-        row.querySelector('[data-pid-field="valid"]').textContent = valid ? held ? "Última válida" : "Válida" : "Sin dato";
-      }
+      renderPresentationState();
     },
     setRemoteState({ problem = null, pending = false, allowWait = false } = {}) {
       gainProblem = problem; remotePending = pending; gainAllowWait = allowWait; renderGainEditor();
@@ -356,44 +390,49 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
 }
 
 function gainMayWaitForFreshSample() {
-  return gainAllowWait && gainProblem === "Espera telemetría nueva de menos de 600 ms." && Boolean(latestFrame) && presentationHeld && presentationAgeMs < 5000;
+  return gainAllowWait && gainProblem === staleGainProblem && Boolean(latestFrame) && presentationAgeMs < 5000;
 }
 
 function renderGainEditor() {
   if (!root) return;
-  root.querySelector("[data-pid-edit-wheel]").textContent = selectedWheel.toUpperCase();
+  setText(root.querySelector("[data-pid-edit-wheel]"), selectedWheel.toUpperCase());
   let invalidMessage = "";
   for (const key of PID_GAIN_KEYS) {
     const input = root.querySelector(`[data-pid-gain="${key}"]`); if (!input) continue;
     // Draft editing is local; only Apply depends on command freshness/guards.
-    input.disabled = gainPending || remotePending || !latestFrame;
-    if (!gainDirty) input.value = numeric(latestFrame?.readings[selectedWheel]?.[key]) ? String(latestFrame.readings[selectedWheel][key]) : "";
+    setProperty(input, "disabled", gainPending || remotePending || !latestFrame);
+    if (!gainDirty) setProperty(input, "value", numeric(latestFrame?.readings[selectedWheel]?.[key]) ? String(latestFrame.readings[selectedWheel][key]) : "");
     const checked = validatePidGain(input.value, key);
-    input.setAttribute("aria-invalid", String(!checked.valid && gainDirty));
-    input.setCustomValidity?.(checked.valid ? "" : checked.message);
-    input.title = checked.valid ? `Rango permitido: ${REMOTE_GAIN_MIN} a ${REMOTE_GAIN_MAX}.` : checked.message;
+    setAttribute(input, "aria-invalid", !checked.valid && gainDirty);
+    const validityMessage = checked.valid ? "" : checked.message;
+    if (validityMessages.get(input) !== validityMessage) {
+      input.setCustomValidity?.(validityMessage); validityMessages.set(input, validityMessage);
+    }
+    setProperty(input, "title", checked.valid ? `Rango permitido: ${REMOTE_GAIN_MIN} a ${REMOTE_GAIN_MAX}.` : checked.message);
     if (!checked.valid && !invalidMessage) invalidMessage = checked.message;
   }
   const apply = root.querySelector("[data-pid-apply]");
   const canWait = gainMayWaitForFreshSample();
   const waitNotice = "Al aplicar, esperará una lectura nueva hasta 1.5 s; sin ella no enviará cambios.";
-  apply.disabled = gainPending || remotePending || (Boolean(gainProblem) && !canWait) || Boolean(invalidMessage) || !gainAction || !latestFrame;
-  apply.title = canWait ? waitNotice : gainProblem || invalidMessage || "Se confirmará con ACK y ganancias devueltas por telemetría.";
-  root.querySelector("[data-pid-gain-status]").textContent = gainDirty && invalidMessage ? invalidMessage : canWait ? waitNotice : gainProblem || gainNotice;
+  setProperty(apply, "disabled", gainPending || remotePending || (Boolean(gainProblem) && !canWait) || Boolean(invalidMessage) || !gainAction || !latestFrame);
+  setProperty(apply, "title", canWait ? waitNotice : gainProblem || invalidMessage || "Se confirmará con ACK y ganancias devueltas por telemetría.");
+  // Radio age changes the command tooltip/gate, never the visible panel layout.
+  const notice = gainDirty && invalidMessage ? invalidMessage : gainProblem && gainProblem !== staleGainProblem ? gainProblem : gainNotice;
+  const noticeElement = root.querySelector("[data-pid-gain-status]");
+  setText(noticeElement, notice); setProperty(noticeElement, "title", notice);
 }
 
 export function updatePidView(frame, now = performance.now()) {
   if (!root || !frame?.readings || !numeric(now)) return;
   setRearGroup(Array.isArray(frame.groups) && frame.groups.join(",") === "0,1,2,2");
   latestFrame = frame;
-  presentationHeld = false; presentationAgeMs = 0;
   const readings = {};
   for (const wheel of wheels) {
     const reading = frame.readings[wheel] ?? {};
     const valid = reading.valid === true && numeric(reading.measured);
     readings[wheel] = { ...reading, valid };
     const row = tableRows[wheel];
-    row.dataset.valid = String(valid);
+    setData(row, "valid", valid);
     const values = {
       kp: textValue(reading.kp, true),
       ki: textValue(reading.ki, true),
@@ -403,18 +442,17 @@ export function updatePidView(frame, now = performance.now()) {
       measured: valid ? textValue(reading.measured) : "—",
       error: valid && numeric(reading.reference) ? textValue(reading.reference - reading.measured) : "—",
       duty: numeric(reading.duty) ? textValue(reading.duty * 100) : "—",
-      valid: valid ? "Válida" : "Sin dato",
+      valid: valid ? presentationHeld ? "Última válida" : "Válida" : "Sin dato",
     };
     for (const [field, text] of Object.entries(values)) {
-      row.querySelector(`[data-pid-field="${field}"]`).textContent = text;
+      const cell = row.querySelector(`[data-pid-field="${field}"]`);
+      setText(cell, text); setProperty(cell, "title", text);
     }
   }
   if (chartHistory.length && now < chartHistory.at(-1).time) chartHistory = [];
   chartHistory.push({ time: now, readings });
   chartHistory = chartHistory.filter((entry) => now - entry.time <= 60000).slice(-2000);
-  root.querySelector("[data-pid-status]").textContent = numeric(frame.time)
-    ? `Actualizado · reloj del STM32 ${number.format(frame.time / 1000)} s`
-    : "Telemetría PID recibida";
+  renderPresentationState();
   queueDraw();
   renderGainEditor();
 }
@@ -424,14 +462,14 @@ export function clearPidView() {
   latestFrame = null;
   presentationHeld = false; presentationAgeMs = 0;
   if (!root) return;
-  root.querySelector(".pid-shell").dataset.state = "waiting";
+  setData(root.querySelector(".pid-shell"), "state", "waiting");
   setRearGroup(false);
   for (const row of Object.values(tableRows)) {
-    row.dataset.valid = "false";
-    row.dataset.state = "waiting";
-    for (const cell of row.querySelectorAll("[data-pid-field]")) cell.textContent = "—";
+    setData(row, "valid", false);
+    setData(row, "state", "waiting");
+    for (const cell of row.querySelectorAll("[data-pid-field]")) { setText(cell, "—"); setProperty(cell, "title", ""); }
   }
-  root.querySelector("[data-pid-status]").textContent = "Sin telemetría PID";
+  setText(root.querySelector("[data-pid-status]"), "Sin telemetría PID");
   queueDraw();
   renderGainEditor();
 }

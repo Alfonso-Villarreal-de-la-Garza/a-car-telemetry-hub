@@ -7,7 +7,7 @@ import { ImuTracker, parseImuFrame } from "./imu.js";
 import { ESP_NOW_SERIAL_LINE_BYTES, parseEspNowEnvelope, startEspNowTelemetry } from "./espnow.js";
 import { LidarTracker, LidarCommandGate, mountLidarView } from "./lidar.js";
 import { mountMappingView } from "./mapping-ui.js";
-import { RemoteCommandClient, REMOTE_MAX_AGE_MS, REMOTE_OP } from "./remote-control.js";
+import { RemoteCommandClient, REMOTE_OP } from "./remote-control.js";
 import { AutonomyRun, mountAutonomyView } from "./autonomy-ui.js";
 
 const pidView = mountPidView(document.getElementById("pid-view"), { onApplyGains: applyPidGains });
@@ -83,6 +83,8 @@ let speedPresentation = null;
 const wheelReferenceMaxAgeMs = 500;
 const sequenceNewer = (value, before) => value !== before && ((value - before) >>> 0) < 0x80000000;
 let pidTimer = null;
+// Visual continuity tolerates normal radio/USB jitter; command safety stays 600 ms.
+const PID_PRESENTATION_LIVE_MS = 1500;
 let pidPresentation = null, pidSourceTime = null, pidBinding = null;
 const diagnosticHistory = new DiagnosticHistory();
 let diagnosticReceivedAt = null;
@@ -647,7 +649,7 @@ function renderPidPresentation() {
     clearPidView();
     return;
   }
-  pidView?.setPresentationState?.({ ageMs, held: ageMs >= REMOTE_MAX_AGE_MS });
+  pidView?.setPresentationState?.({ ageMs, held: ageMs >= PID_PRESENTATION_LIVE_MS });
 }
 
 function acceptPidPresentation(frame) {

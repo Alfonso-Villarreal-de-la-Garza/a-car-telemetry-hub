@@ -1,0 +1,36 @@
+{
+  "date": "2026-11-27",
+  "status": "software_verified_live_reconnect_pending",
+  "fix": {
+    "visual_live_threshold_ms": 1500,
+    "visual_hold_expiry_ms": 5000,
+    "command_freshness_ms": 600,
+    "stable_status_labels": true,
+    "age_labels_whole_seconds": true,
+    "gain_notice_no_longer_alternates_with_radio_age": true,
+    "dom_writes_only_on_change": true,
+    "canvas_backing_store_resize_only_on_geometry_or_dpr_change": true,
+    "transform_replaced_each_draw": true
+  },
+  "tests": {
+    "node_total": 257,
+    "passed": 257,
+    "failed": 0,
+    "syntax_check_passed": true,
+    "repeated_identical_renders_no_dom_writes": true,
+    "normal_500_700_550_800_ms_jitter_no_visual_state_flip": true,
+    "stale_configuration_still_requires_fresh_sample": true,
+    "canvas_resize_and_transform_tests_passed": true
+  },
+  "before": {
+    "live_samples": 16,
+    "reading_label_transitions": 4,
+    "distinct_gain_notices": 2,
+    "measured_values_blank_samples": 0,
+    "raw_capture_sha256": "9580025d1550ec85283fad3706823100efaac967c9d176c1347658e47a3fdb12"
+  },
+  "after": {
+    "live_check": "pending COM9 reconnect",
+    "screenshot": "pending"
+  }
+}

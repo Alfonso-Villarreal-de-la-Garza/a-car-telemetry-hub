@@ -2,9 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mountPidView, updatePidView, clearPidView } from "../public/pid.js";
 
-test("held PID measurements label their age and editable gain drafts can explicitly wait for fresh telemetry", async () => {
+test("PID rendering stays stable through normal radio ages, mutates only changed fields and preserves guarded gain drafts", async () => {
+  const mutations = { text: 0, value: 0, attribute: 0, data: 0, validity: 0, property: 0 };
   class Element {
-    constructor(dataset = {}) { this.dataset = dataset; this.children = new Map(); this.handlers = new Map(); this.value = ""; }
+    constructor(dataset = {}) {
+      this.dataset = new Proxy({ ...dataset }, { set(target, key, value) { mutations.data++; target[key] = value; return true; } });
+      this.children = new Map(); this.handlers = new Map(); this.attributes = new Map(); this.value = "";
+    }
+    get textContent() { return this._textContent ?? ""; }
+    set textContent(value) { mutations.text++; this._textContent = value; }
+    get value() { return this._value ?? ""; }
+    set value(value) { mutations.value++; this._value = value; }
+    get disabled() { return this._disabled ?? false; }
+    set disabled(value) { mutations.property++; this._disabled = value; }
+    get title() { return this._title ?? ""; }
+    set title(value) { mutations.property++; this._title = value; }
     querySelector(selector) {
       if (!this.children.has(selector)) this.children.set(selector, new Element());
       return this.children.get(selector);
@@ -17,13 +29,15 @@ test("held PID measurements label their age and editable gain drafts can explici
       const key = selector.slice(1, -1);
       return entries.map(value => {
         const element = this.querySelector(`[${key}="${value}"]`);
-        element.dataset[key.replace(/^data-/, "").replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+        const field = key.replace(/^data-/, "").replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+        if (element.dataset[field] !== value) element.dataset[field] = value;
         return element;
       });
     }
     addEventListener(name, callback) { this.handlers.set(name, callback); }
-    setAttribute() {}
-    setCustomValidity(message) { this.validityMessage = message; }
+    setAttribute(key, value) { mutations.attribute++; this.attributes.set(key, value); }
+    getAttribute(key) { return this.attributes.get(key) ?? null; }
+    setCustomValidity(message) { mutations.validity++; this.validityMessage = message; }
     getBoundingClientRect() { return { width: 0, height: 0 }; }
   }
   const previous = { document: globalThis.document, ResizeObserver: globalThis.ResizeObserver, requestAnimationFrame: globalThis.requestAnimationFrame };
@@ -40,8 +54,25 @@ test("held PID measurements label their age and editable gain drafts can explici
     const apply = root.querySelector("[data-pid-apply]");
     const row = root.querySelector('[data-pid-wheel="lf"]');
     assert.equal(input.disabled, false); assert.equal(apply.disabled, false);
+    const activeStatus = root.querySelector("[data-pid-status]").textContent;
+    const activeNotice = root.querySelector("[data-pid-gain-status]").textContent;
+    for (const ageMs of [500, 700, 550, 800]) {
+      updatePidView({ ...frame, time: 1000 + ageMs }, ageMs);
+      view.setPresentationState({ held: false, ageMs });
+      view.setRemoteState({ problem: ageMs >= 600 ? "Espera telemetría nueva de menos de 600 ms." : null, allowWait: ageMs >= 600 });
+      assert.equal(root.querySelector("[data-pid-status]").textContent, activeStatus);
+      assert.equal(root.querySelector("[data-pid-gain-status]").textContent, activeNotice);
+      assert.equal(row.querySelector('[data-pid-field="valid"]').textContent, "Válida");
+      assert.equal(apply.disabled, false, "an explicit configuration click may wait despite normal radio age");
+    }
+    const stableMutations = { ...mutations };
+    for (let tick = 0; tick < 10; tick++) {
+      view.setPresentationState({ held: false, ageMs: 800 });
+      view.setRemoteState({ problem: "Espera telemetría nueva de menos de 600 ms.", allowWait: true });
+    }
+    assert.deepEqual(mutations, stableMutations, "repeated identical periodic renders perform no DOM writes");
     input.value = ".002"; input.handlers.get("input")();
-    view.setPresentationState({ held: true, ageMs: 1200 });
+    view.setPresentationState({ held: true, ageMs: 1500 });
     view.setRemoteState({ problem: "Espera telemetría nueva de menos de 600 ms.", allowWait: true });
     assert.equal(input.disabled, false, "local draft editing never depends on radio freshness");
     assert.equal(input.value, ".002"); assert.equal(apply.disabled, false);
@@ -49,11 +80,17 @@ test("held PID measurements label their age and editable gain drafts can explici
     assert.equal(row.dataset.state, "stale");
     assert.equal(row.querySelector('[data-pid-field="measured"]').textContent, "65");
     assert.equal(row.querySelector('[data-pid-field="valid"]').textContent, "Última válida");
-    assert.match(root.querySelector("[data-pid-status]").textContent, /Última lectura.*1\.2 s/);
+    assert.match(root.querySelector("[data-pid-status]").textContent, /Última lectura.*edad 1 s/);
+    const heldMutations = { ...mutations };
+    view.setPresentationState({ held: true, ageMs: 1599 });
+    assert.deepEqual(mutations, heldMutations, "age updates within one whole-second bucket do not rewrite labels");
+    view.setPresentationState({ held: true, ageMs: 2000 });
+    assert.equal(mutations.text, heldMutations.text + 1, "only the age text changes at the next whole second");
     view.setRemoteState({ problem: "Detén y desarma el carrito antes de cambiar esta configuración." });
     assert.equal(apply.disabled, true);
     await apply.handlers.get("click")(); assert.equal(writes.length, 0, "held data cannot bypass a disarmed/standstill guard");
     updatePidView({ ...frame, time: 1200 }, 200);
+    view.setPresentationState({ held: false, ageMs: 0 });
     view.setRemoteState({ problem: null });
     assert.equal(input.value, ".002", "fresh telemetry cannot overwrite an edited draft");
     assert.equal(apply.disabled, false);

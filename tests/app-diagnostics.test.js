@@ -216,7 +216,7 @@ test("ESP-NOW PID presentation holds through waiting for exactly five source-age
   const h = harness(); h.api.prepareLidarPort({}); const receive = h.api.createSerialReceiver();
   receive(pidEnvelope(1, { time: 1000, age: 300, transportAge: 300 }));
   const frame = h.captures.pid, updates = h.captures.pidUpdates;
-  assert.ok(frame); assert.deepEqual(h.captures.pidPresentation, { held: true, ageMs: 600 });
+  assert.ok(frame); assert.deepEqual(h.captures.pidPresentation, { held: false, ageMs: 600 });
   h.advanceTo(1000);
   assert.equal(h.captures.pid, frame, "wheel watchdog cannot erase the PID presentation");
   h.advanceTo(3000); h.api.renderRemoteControls();
@@ -231,6 +231,21 @@ test("ESP-NOW PID presentation holds through waiting for exactly five source-age
   assert.ok(h.captures.pid); assert.equal(h.captures.pidPresentation.held, false);
 });
 
+test("normal ESP-NOW age jitter stays visually live while command freshness remains strict", () => {
+  const h = harness(); h.api.prepareLidarPort({}); const receive = h.api.createSerialReceiver();
+  let sequence = 0;
+  for (const age of [500, 700, 550, 800]) {
+    h.advanceTo(++sequence * 200);
+    receive(pidEnvelope(sequence, { age }));
+    assert.deepEqual(h.captures.pidPresentation, { held: false, ageMs: age });
+    assert.equal(Boolean(h.api.remoteClient.problem()), age >= 600);
+  }
+  h.advanceTo(1499); h.api.renderRemoteControls();
+  assert.deepEqual(h.captures.pidPresentation, { held: false, ageMs: 1499 });
+  h.advanceTo(1500); h.api.renderRemoteControls();
+  assert.deepEqual(h.captures.pidPresentation, { held: true, ageMs: 1500 });
+});
+
 test("PID retained display waits for a fresh configuration context without sending stale gains, then expires the request", async () => {
   const h = harness(), writes = [];
   const port = { writable: { getWriter() { return { async write(bytes) { writes.push(bytes); }, releaseLock() {} }; } } };
@@ -238,7 +253,7 @@ test("PID retained display waits for a fresh configuration context without sendi
   receive(pidEnvelope(1));
   assert.equal(h.api.remoteClient.problem({ disarmed: true }), null);
   h.advanceTo(600); h.api.renderRemoteControls();
-  assert.ok(h.captures.pid); assert.equal(h.captures.pidPresentation.held, true);
+  assert.ok(h.captures.pid); assert.equal(h.captures.pidPresentation.held, false);
   assert.match(h.captures.pidRemote.problem, /600 ms/);
   const pending = h.api.applyPidGains("lf", { kp: .002, ki: 0, kd: 0 });
   assert.equal(writes.length, 0);
@@ -638,7 +653,7 @@ test("real wireless freshness expires wheels independently while retaining sourc
   await advanceFromLive(900);
   assert.deepEqual(values(), ["—", "—", "—"]);
   assert.equal(h.captures.pid, pid);
-  assert.equal(h.captures.pidPresentation.held, true);
+  assert.equal(h.captures.pidPresentation.held, false);
   await advanceFromLive(4899);
   h.api.renderRemoteControls();
   assert.equal(h.captures.pid, pid);

@@ -42,6 +42,11 @@ La tabla PID y su gráfica conservan la última lectura durante cinco segundos
 desde su origen, mostrando su edad cuando deja de ser reciente. Los duplicados
 no renuevan ese plazo; desconectar o cambiar de arranque borra la presentación.
 Los borradores de ganancias permanecen editables durante pausas breves.
+La presentación PID tolera hasta 1.5 segundos de antigüedad antes de marcar una
+pausa, para evitar alternar etiquetas con la variación normal de ESP-NOW/USB.
+Los avisos, columnas y espacios del panel permanecen estables; la gráfica no
+reinicializa su tamaño en cada muestra. Esto no cambia el límite de 600
+milisegundos para autorizar comandos ni la caducidad visual de cinco segundos.
 
 Aplicar ganancias, Calibrar IMU y Cero de navegación requieren el receptor
 ESP-NOW, las cuatro ruedas válidas y el carrito desarmado e inmóvil. Un clic de
