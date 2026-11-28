@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { parsePoseFrame, parseCaptureFrame, NavigationRecorder, POSE_MAX_AGE_MS } from "../public/navigation.js";
+import { parsePoseFrame, parseCaptureFrame, NavigationRecorder, POSE_MAX_AGE_MS, RECORDING_MAX_AGE_MS } from "../public/navigation.js";
 
 const pose = (overrides = {}) => ({ boot_id: 91, frame_seq: 1, seq: 10, time_ms: 1000, valid: 1,
   x_mm: 1500, y_mm: -2000, heading_mdeg: 90000, wheel_diameter_um: 68000, track_um: 200000, ...overrides });
@@ -74,10 +74,12 @@ test("pose freshness includes source age and duplicate frames never renew the de
   assert.equal(state.fresh(199), true);
   assert.equal(state.acceptPose(pose(), 180, 0).kind, "same");
   assert.equal(state.fresh(200), false);
-  assert.equal(state.enable(200), false);
+  assert.equal(state.enable(200), true, "recording may arm from a bounded held pose without granting live-pose freshness");
   state.acceptPose(pose({ seq: 11, time_ms: 1010 }), 210, 0);
   assert.equal(state.enable(210), true);
-  assert.equal(state.tick(210 + POSE_MAX_AGE_MS), true);
+  assert.equal(state.tick(210 + POSE_MAX_AGE_MS), false);
+  assert.equal(state.fresh(210 + POSE_MAX_AGE_MS), false);
+  assert.equal(state.tick(210 + RECORDING_MAX_AGE_MS), true);
   assert.equal(state.recording, false);
 });
 
@@ -126,14 +128,14 @@ test("session, origin, source and disconnection changes revoke capture without a
 
 test("invalid or expired current pose blocks accepted capture and unknown startup frames can recover", () => {
   const state = new NavigationRecorder(); state.acceptPose(pose(), 0); state.enable(0);
-  assert.equal(state.acceptCapture(capture(), 500).kind, "stale");
-  state.acceptPose(pose({ seq: 11, time_ms: 1010, valid: 0 }), 501);
-  assert.equal(state.enable(501), false);
-  state.acceptPose(pose({ valid: 0, boot_id: 0, frame_seq: 0, wheel_diameter_um: 0, track_um: 0 }), 502);
-  assert.equal(state.fresh(502), false);
-  state.acceptPose(pose({ seq: 12, time_ms: 1020 }), 503);
-  assert.equal(state.fresh(503), true);
-  assert.equal(state.enable(503), true);
+  assert.equal(state.acceptCapture(capture(), 5000).kind, "stale");
+  state.acceptPose(pose({ seq: 11, time_ms: 1010, valid: 0 }), 5001);
+  assert.equal(state.enable(5001), false);
+  state.acceptPose(pose({ valid: 0, boot_id: 0, frame_seq: 0, wheel_diameter_um: 0, track_um: 0 }), 5002);
+  assert.equal(state.fresh(5002), false);
+  state.acceptPose(pose({ seq: 12, time_ms: 1020 }), 5003);
+  assert.equal(state.fresh(5003), true);
+  assert.equal(state.enable(5003), true);
 });
 
 test("rejected X events explain the reason and never produce route coordinates", () => {
@@ -157,7 +159,7 @@ test("combined batches validate age and distinguish consumed history eviction fr
   assert.equal(result.pausedForDrop, true); assert.equal(result.events[0].kind, "gap");
   state.enable(130);
   state.acceptNavigation({ pose: "bad", pose_age_ms: 0, events: [wire(captureFields(capture({ seq: 7 })))] }, 140);
-  assert.equal(state.recording, false);
+  assert.equal(state.recording, true, "an isolated malformed P1 does not revoke the bounded recording switch");
   assert.equal(state.acceptNavigation({ pose: null, events: [], dropped: 1 }, 150).pose.kind, "disconnected");
 });
 
@@ -196,4 +198,62 @@ test("USB drop counters do not invalidate pose freshness and only new losses pau
   assert.equal(state.recording, true);
   assert.equal(state.acceptDrops(-1).kind, "invalid");
   assert.equal(state.fresh(101), true);
+});
+
+test("500–800 ms radio delivery can arm and keep observational recording while live pose stays expired", () => {
+  for (const age of [500, 650, 800]) {
+    const state = new NavigationRecorder(), options = { source: "espnow", deliveryAgeMs: age - 150 };
+    state.acceptNavigation({ pose: pose(), pose_age_ms: 150, events: [], dropped: 0 }, 0, options);
+    assert.equal(state.fresh(0), false); assert.equal(state.currentPose(0), null);
+    assert.deepEqual(state.currentRecordingPose(0), pose()); assert.equal(state.enable(0), true);
+    const result = state.acceptNavigation({ pose: pose({ seq: 11, time_ms: 1150 }), pose_age_ms: 150,
+      events: [wire(captureFields(capture({ pose_seq: 11, pose_ms: 1150, pose_age_ms: 150 })))], dropped: 0 }, 150, options);
+    assert.equal(result.pose.kind, "stale"); assert.equal(result.events[0].kind, "point");
+    assert.equal(state.recording, true); assert.equal(state.fresh(150), false);
+    assert.equal(state.tick(900), false); assert.equal(state.recording, true);
+  }
+});
+
+test("recording expires at five source-aged seconds and neither duplicate nor delayed recovery resumes it", () => {
+  const state = new NavigationRecorder(); state.acceptPose(pose(), 0, 800, "espnow"); state.enable(0);
+  assert.equal(state.tick(4199), false); assert.equal(state.tick(4200), true);
+  assert.equal(state.acceptPose(pose(), 4201, 0, "espnow").kind, "stale");
+  assert.equal(state.enable(4201), false); assert.equal(state.recording, false);
+  state.acceptPose(pose({ seq: 11, time_ms: 1150 }), 4202, 800, "espnow");
+  assert.equal(state.recordingLive(4202), true); assert.equal(state.recording, false);
+  assert.equal(state.acceptCapture(capture({ pose_seq: 11, pose_ms: 1150 }), 4202).kind, "baseline");
+  assert.equal(state.enable(4203), true);
+  assert.equal(state.acceptCapture(capture({ seq: 2, pose_seq: 11, pose_ms: 1150 }), 4203).kind, "late");
+});
+
+test("old deferred event history cannot become a new point merely because current P1 is recent", () => {
+  const state = new NavigationRecorder(); state.acceptPose(pose(), 0); state.enable(0);
+  state.acceptPose(pose({ seq: 100, time_ms: 10000 }), 10, 800);
+  const result = state.acceptCapture(capture({ pose_seq: 11, pose_ms: 1010 }), 20);
+  assert.equal(result.kind, "stale"); assert.equal(state.recording, false);
+  assert.equal(state.acceptCapture(capture(), 21).kind, "replay");
+  const delivery = new NavigationRecorder(); delivery.acceptPose(pose(), 0); delivery.enable(0);
+  assert.equal(delivery.acceptCapture(capture({ pose_seq: 11, pose_ms: 1010 }), 10, 5000).kind, "stale");
+  assert.equal(delivery.recording, false);
+});
+
+test("increasing W1 event sequences cannot insert waypoints in decreasing source-pose order", () => {
+  const state = new NavigationRecorder(); state.acceptPose(pose(), 0); state.enable(0);
+  state.acceptPose(pose({ seq: 15, time_ms: 1500 }), 10, 800);
+  assert.equal(state.acceptCapture(capture({ pose_seq: 13, pose_ms: 1300 }), 20).kind, "point");
+  assert.equal(state.acceptCapture(capture({ seq: 2, pose_seq: 12, pose_ms: 1200 }), 21).kind, "late");
+  assert.equal(state.acceptCapture(capture({ seq: 3, pose_seq: 14, pose_ms: 1400 }), 22).kind, "point");
+  assert.equal(state.recording, true);
+});
+
+test("isolated corrupt P1 does not renew or stop recording, while valid invalid-pose/geometry reports pause it", () => {
+  const state = new NavigationRecorder(); state.acceptPose(pose(), 0, 800); state.enable(0);
+  assert.equal(state.acceptNavigation({ pose: "bad CRC", pose_age_ms: 0, events: [] }, 3000, { source: "usb" }).pose.kind, "invalid");
+  assert.equal(state.recording, true); assert.equal(state.tick(4200), true);
+  state.acceptPose(pose({ seq: 11, time_ms: 1150 }), 4300, 800); state.enable(4300);
+  state.acceptPose(pose({ seq: 12, time_ms: 1300, valid: 0 }), 4400, 800);
+  assert.equal(state.recording, false); assert.equal(state.enable(4400), false);
+  state.acceptPose(pose({ seq: 13, time_ms: 1450 }), 4500, 800); state.enable(4500);
+  state.acceptPose(pose({ seq: 14, time_ms: 1600, wheel_diameter_um: 70000 }), 4600, 800);
+  assert.equal(state.recording, false);
 });

@@ -345,7 +345,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   }
   function renderNavigation() {
     const pose = navigation.currentPose(clock());
-    record.disabled = pursuitLocked || !pose;
+    const recordingPose = navigation.currentRecordingPose(clock());
+    record.disabled = pursuitLocked || (!navigation.recording && !recordingPose);
     record.textContent = navigation.recording ? "Grabando X" : "Grabar X";
     record.setAttribute("aria-pressed", String(navigation.recording));
     align.hidden = !pose || !route.points.length || (sameOrigin(pose) && !alignPending);
@@ -354,8 +355,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const presentation = getPosePresentation(), shown = presentation?.pose;
     const point = shown ? displayedPoint({ x: shown.x_mm / 1000, y: shown.y_mm / 1000 }) : null;
     poseCaption.textContent = shown
-      ? `Última posición P1${viewReference ? " · vista relativa" : ""} · X ${number.format(point.x)} · Y ${number.format(point.y)} m · giro ${number.format(rawHeadingToView(shown.heading_mdeg / 1000, viewReference))}° · edad ${presentationAge(presentation.ageMs)}${route.points.length && !sameOrigin(shown) ? " · origen sin alinear" : ""}`
-      : "Sin actualización de posición · X no graba";
+      ? `Última posición P1${viewReference ? " · vista relativa" : ""} · X ${number.format(point.x)} · Y ${number.format(point.y)} m · giro ${number.format(rawHeadingToView(shown.heading_mdeg / 1000, viewReference))}° · edad ${presentationAge(presentation.ageMs)}${route.points.length && !sameOrigin(shown) ? " · origen sin alinear" : ""}${navigation.recording && !presentation.fresh ? " · grabación X activa; solo capturas validadas" : ""}`
+      : navigation.recording ? "Sin posición visible · grabación X activa; solo capturas validadas" : "Sin actualización de posición · X no graba";
     poseCaption.dataset.state = shown ? presentation.fresh ? "live" : "stale" : "waiting";
   }
   function renderCar() {
@@ -468,7 +469,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
       if (wasRecording || (route.points.length && !sameOrigin(navigation.currentPose(clock())))) {
         message("Grabación X pausada: cambió la referencia, conexión o geometría. Comprueba el origen y vuelve a habilitar.", true);
       }
-    } else if (["stale", "disconnected"].includes(result.kind) && wasRecording) {
+    } else if (["stale", "disconnected"].includes(result.kind) && wasRecording && !navigation.recording) {
       message("Grabación X pausada: falta una posición vigente del carrito.", true);
     }
   }
@@ -476,16 +477,19 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     if (result.kind === "point") {
       try {
         if (pursuitLocked) { navigation.pause(); return; }
-        if (gesture?.kind === "point" || !sameOrigin(navigation.currentPose(clock()))) {
+        if (gesture?.kind === "point" || !sameOrigin(result.event)) {
           pausedNavigation("Grabación X pausada: termina la edición y confirma el origen."); return;
         }
         const next = addPoint(route, result.point); selected = next.points.length - 1;
         if (selected === 0) next.frame.home_heading_deg = result.event.heading_mdeg / 1000;
         commit(next, `X guardó el punto ${selected + 1} en la posición del carrito.`, { fromCapture: true });
       } catch (error) { message(`X no añadió un punto: ${error.message}`, true); }
-    } else if (result.kind === "rejected") message(`X no añadió un punto: ${result.message}.`, true);
+    } else if (result.kind === "rejected" || result.kind === "baseline" && result.message)
+      message(`X no añadió un punto: ${result.message}. Repite X antes de mover el carrito. Último punto guardado: ${route.points.length}.`, true);
+    else if (result.kind === "baseline" && result.event?.accepted)
+      message(`X no se guardó porque la grabación no estaba activa. Activa Grabar X y repite la pulsación antes de mover el carrito. Último punto guardado: ${route.points.length}.`, true);
     else if (result.kind === "gap") pausedNavigation("Grabación X pausada: faltan eventos entre pulsaciones. Revisa la ruta antes de continuar.");
-    else if (result.kind === "late") message("X descartada: espera una muestra posterior al inicio de grabación y vuelve a pulsar X.");
+    else if (result.kind === "late") message(`X descartada: espera una muestra posterior y repite X antes de mover el carrito. Último punto guardado: ${route.points.length}.`, true);
     else if (["frame", "session", "stale"].includes(result.kind)) {
       pausedNavigation("Grabación X pausada: cambió el arranque o falta posición vigente. Comprueba el origen y vuelve a habilitar.");
     }
@@ -526,14 +530,14 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   listen(record, "click", () => attempt(() => {
     if (pursuitLocked) throw new Error("Detén el recorrido autónomo antes de grabar puntos con X.");
     if (navigation.recording) { navigation.pause(); renderNavigation(); message("Grabación X desactivada."); return; }
-    const pose = navigation.currentPose(clock());
+    const pose = navigation.currentRecordingPose(clock());
     if (!pose) throw new Error("Se necesita posición y geometría vigentes del carrito para grabar X.");
     if (gesture) throw new Error("Termina la edición del mapa antes de grabar X.");
     if (route.points.length && !sameOrigin(pose)) throw new Error("Confirma Alinear origen o vacía el borrador antes de grabar X.");
     if (!route.points.length && !sameOrigin(pose)) {
       commit({ ...route, frame: { ...route.frame, pose_origin: { boot_id: pose.boot_id, frame_seq: pose.frame_seq } } }, "Origen actual del carrito vinculado al borrador.", { keepHistory: false, fromCapture: true });
     }
-    if (!navigation.enable(clock())) throw new Error("La posición dejó de estar vigente; espera otra muestra.");
+    if (!navigation.enable(clock())) throw new Error("La última posición tiene más de cinco segundos; espera otra muestra.");
     renderNavigation();
     message(storageIssue || "Grabación activa: espera la siguiente muestra y pulsa X para guardar la posición del carrito, no la del cursor.", Boolean(storageIssue));
   }));

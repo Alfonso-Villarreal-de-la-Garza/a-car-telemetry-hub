@@ -237,7 +237,8 @@ alternativas USB ST-LINK y Wi-Fi con sus perfiles compatibles.
 Cada pulsación de X añade la posición
 estimada del carrito en ese instante; mantener X no repite puntos. A, B, RB
 y Y conservan sus funciones de manejo. La grabación comienza desactivada y
-se pausa si cambian la conexión o el origen, vencen los datos, se pierden
+se pausa si cambian la conexión o el origen, faltan datos válidos durante
+cinco segundos, se pierden
 eventos o se edita la ruta. Los eventos retenidos ya observados no se
 incorporan al activar la grabación.
 
@@ -245,8 +246,20 @@ Al activar Grabar X se toma la última pose como referencia: espera una
 muestra posterior antes de pulsar X. Los eventos cuya pose sea igual o
 anterior a esa referencia se descartan. Es una barrera de muestras; no una
 sincronización absoluta entre los relojes de navegador, ESP32 y STM32.
-La navegación conserva su propio vencimiento de 500 ms aunque falte una
-muestra de las otras lecturas. Desconectar la fuente sí pausa la captura.
+La posición instantánea conserva su vencimiento de 500 ms. «Grabando X»
+permanece activo entre publicaciones normales y admite hasta cinco segundos
+de antigüedad de entrega; esto solo afecta a la edición de rutas. Cada W1
+aceptado debe conservar su lectura original de hasta 150 ms, CRC válido,
+sesión, origen y orden correctos. Las órdenes de configuración e inicio
+desde la GUI mantienen su requisito de telemetría de menos de 600 ms y
+la supervisión del movimiento conserva sus propios plazos. Desconectar la fuente sí pausa la
+captura y reconectar no vuelve a activarla automáticamente.
+
+El panel confirma el número del último punto añadido. Una pulsación
+rechazada no crea un waypoint: muestra la causa y pide repetir X antes de
+mover el carrito. Los puntos aceptados conservan el borrador del navegador;
+al terminar, usa **Guardar** para la biblioteca o **Exportar** para obtener
+un archivo JSON.
 
 La lectura USB admite LF y CRLF, incluso divididos entre paquetes. Las
 actualizaciones de posición modifican solo la flecha; el mapa y los puntos
@@ -255,10 +268,13 @@ se reconstruyen al editar o cambiar la vista.
 La estimación usa cuatro encoders, llantas de 68 mm y separación de 200 mm,
 medidas por el equipo; conserva provisionalmente 1132.1 cuentas/vuelta.
 X inicial apunta al frente, Y a la izquierda y el giro positivo es antihorario.
-Es odometría relativa de ruedas, sin fusión de la IMU: requiere verificar
-distancias y giros en el piso, calibrar cada encoder y considerar deslizamiento.
+El perfil `autonomous-imu` publica la posición fusionada de encoders e IMU;
+los perfiles de odometría anteriores publican solo la estimación de ruedas.
+Ambos requieren verificar distancias y giros en el piso, calibrar cada
+encoder y considerar deslizamiento.
 La flecha del mapa aparece con una posición aceptada de menos de cinco
-segundos y origen compatible; la captura de X conserva el límite de 500 ms.
+segundos y origen compatible; ese plazo de presentación no concede permiso
+de movimiento.
 
 Un borrador vacío puede vincularse al origen actual. Para añadir capturas
 a una ruta ya dibujada o cargada, **Alinear origen** exige confirmar que

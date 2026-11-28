@@ -582,7 +582,10 @@ test("wheel telemetry waiting preserves independently fresh navigation while exp
   assert.equal(navigation.recording, true);
   assert.equal(navigation.fresh(479), true);
   h.clock.now = 480;
-  assert.equal(navigation.tick(480), true);
+  assert.equal(navigation.tick(480), false);
+  assert.equal(navigation.recording, true);
+  h.clock.now = 4980;
+  assert.equal(navigation.tick(4980), true);
   assert.equal(navigation.recording, false);
   callbacks.onNavigation({ pose: { ...pose, seq: 11, time_ms: 1010 }, pose_age_ms: 0, events: [], dropped: 0 }, 0);
   assert.equal(navigation.enable(h.clock.now), true);

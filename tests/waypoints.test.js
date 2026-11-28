@@ -152,6 +152,44 @@ test("old drawn routes require an explicit orientation capture at the first poin
   } finally { h.destroy(); }
 });
 
+test("held P1 keeps Grabar X stable and preserves rejection plus last saved point notices across radio updates", () => {
+  const h = editorHarness();
+  const event = overrides => ({ session: 7, seq: 1, pressed_ms: 1200, accepted: 0, reason: 2, boot_id: 0, frame_seq: 0,
+    pose_seq: 0, pose_ms: 0, x_mm: 0, y_mm: 0, heading_mdeg: 0, pose_age_ms: 154, ...overrides });
+  const feed = (sequence, time, events = []) => h.editor.acceptNavigation({ pose: pose({ seq: sequence, time_ms: time, x_mm: 0, y_mm: 0 }),
+    pose_age_ms: 150, events, dropped: 0 }, { source: "espnow", deliveryAgeMs: 650 });
+  try {
+    feed(10, 1000); assert.equal(h.get("wp-record").disabled, false); h.get("wp-record").click();
+    assert.equal(h.get("wp-record").textContent, "Grabando X"); assert.equal(h.editor.getCurrentRawPose(), null);
+    h.now(150); feed(11, 1150, [event()]);
+    const rejection = h.get("wp-status").textContent;
+    assert.match(rejection, /vencida/); assert.match(rejection, /Repite X antes de mover/); assert.match(rejection, /Último punto guardado: 0/);
+    h.now(300); feed(12, 1300);
+    assert.equal(h.get("wp-status").textContent, rejection); assert.equal(h.get("wp-record").textContent, "Grabando X");
+    assert.match(h.get("wp-pose").textContent, /grabación X activa/);
+    h.now(450); feed(13, 1450, [event({ seq: 2, accepted: 1, reason: 0, boot_id: 31, frame_seq: 2, pose_seq: 13, pose_ms: 1450, pose_age_ms: 20, heading_mdeg: 12345 })]);
+    assert.equal(h.editor.getRoute().points.length, 1); assert.equal(h.editor.getRoute().frame.home_heading_deg, 12.345);
+    const saved = h.get("wp-status").textContent; assert.match(saved, /X guardó el punto 1/);
+    h.now(600); feed(14, 1600); assert.equal(h.get("wp-status").textContent, saved);
+    assert.equal(h.get("wp-record").disabled, false); h.get("wp-record").click();
+    assert.equal(h.get("wp-record").textContent, "Grabar X"); assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+  } finally { h.destroy(); }
+});
+
+test("five-second-old or disconnected recording stays off after newer radio data arrives", () => {
+  const h = editorHarness();
+  try {
+    h.editor.acceptPose(pose(), 800, { source: "espnow" }); h.get("wp-record").click();
+    h.now(4200); h.editor.acceptPose(pose(), 0, { source: "espnow" });
+    assert.equal(h.get("wp-record").disabled, true); assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+    h.editor.acceptPose(pose({ seq: 11, time_ms: 1150 }), 800, { source: "espnow" });
+    assert.equal(h.get("wp-record").disabled, false); assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+    h.get("wp-record").click(); h.editor.onSourceDisconnect();
+    h.editor.acceptPose(pose({ seq: 12, time_ms: 1300 }), 800, { source: "espnow" });
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+  } finally { h.destroy(); }
+});
+
 test("mounted zero is fresh-only, pauses X, preserves saved JSON and applies inverse edits", () => {
   const route = boundRoute(), h = editorHarness(route);
   try {
@@ -288,7 +326,7 @@ test("absent and malformed P1 clear presentation without changing the canonical 
   } finally { h.destroy(); }
 });
 
-test("expired map pose stays visible with source age while duplicates cannot renew X or zero gates", () => {
+test("expired live pose keeps bounded X recording while duplicates cannot renew pose or zero freshness", () => {
   const h = editorHarness(boundRoute());
   try {
     const canonical = JSON.stringify(h.editor.getRoute());
@@ -300,14 +338,16 @@ test("expired map pose stays visible with source age while duplicates cannot ren
     assert.deepEqual(h.editor.getPosePresentation(), { pose: pose(), ageMs: 500, fresh: false });
     assert.equal(h.get("wp-car").getAttribute("opacity"), "1");
     assert.match(h.get("wp-pose").textContent, /Última posición P1.*edad <1 s/);
-    assert.equal(h.get("wp-record").disabled, true);
-    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+    assert.equal(h.get("wp-record").disabled, false);
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "true");
     assert.equal(h.editor.canZeroReference(), false); assert.equal(h.editor.zeroReference().ok, false);
     h.now(500); h.editor.acceptPose(pose(), 0);
     assert.equal(h.editor.getPosePresentation().ageMs, 900);
     h.editor.acceptCapture({ session: 7, seq: 1, pressed_ms: 1300, accepted: 1, reason: 0,
       boot_id: 31, frame_seq: 2, pose_seq: 11, pose_ms: 1100, x_mm: 3000, y_mm: 4000, heading_mdeg: 0, pose_age_ms: 10 });
-    assert.equal(JSON.stringify(h.editor.getRoute()), canonical);
+    assert.deepEqual(h.editor.getRoute().points.slice(0, 2), JSON.parse(canonical).points);
+    assert.deepEqual(h.editor.getRoute().points.at(-1), { x: 3, y: 4 });
+    assert.match(h.get("wp-status").textContent, /X guardó el punto 3/);
     const copy = h.editor.getPosePresentation(); copy.pose.x_mm = 999;
     assert.equal(h.editor.getPosePresentation().pose.x_mm, 1000);
   } finally { h.destroy(); }
@@ -395,7 +435,7 @@ test("displayed P1 zero accepts 600 ms data, pauses X and preserves raw pose, ro
     plan.render();
     assert.match(h.get("wp-pose").textContent, /vista relativa · X 0 · Y 0 m · giro 0°/);
     assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
-    assert.equal(h.get("wp-record").disabled, true);
+    assert.equal(h.get("wp-record").disabled, false, "the held pose can enable observational recording again only by an explicit click");
     assert.equal(h.editor.getCurrentRawPose(), null); assert.equal(h.editor.canZeroReference(), false);
     assert.equal(h.editor.getDisplayedReferenceSample().expiresAt, sample.expiresAt);
     assert.deepEqual(h.editor.getDisplayedReferenceSample().pose, raw);
