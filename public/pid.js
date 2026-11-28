@@ -6,7 +6,7 @@ const gainNumber = new Intl.NumberFormat("es-MX", { maximumSignificantDigits: 6 
 const styles = `
   .pid-shell { height:100%; min-height:0; display:grid; grid-template-rows:auto auto auto minmax(130px,1fr); gap:.4rem; }
   .pid-shell [hidden] { display:none; }
-  .pid-shell[data-section="autonomy"] { grid-template-rows:auto minmax(0,1fr); }
+  .pid-shell[data-section="autonomy"],.pid-shell[data-section="heading"] { grid-template-rows:auto minmax(0,1fr); }
   .pid-subviews,.pid-gain-editor { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .5rem; }
   .pid-subviews button { padding:.25rem .5rem; }
   .pid-subviews button[aria-pressed="true"] { background:#e5f4ee; border-color:var(--accent,#08735d); color:var(--accent,#08735d); }
@@ -64,6 +64,8 @@ let pendingDraw = false;
 let rearGrouped = false;
 let latestFrame = null, gainDirty = false, gainPending = false, remotePending = false, gainProblem = "Conecta el receptor ESP-NOW por USB.";
 let presentationHeld = false, presentationAgeMs = 0;
+let selectedSection = "pid", pidStatusText = "Sin telemetría PID";
+let sectionStatus = { autonomy: "Esperando telemetría de navegación N1", heading: "Esperando telemetría angular H1" };
 let gainAllowWait = false;
 let gainAction = null, gainNotice = "Ganancias provisionales en RAM · edita la rueda seleccionada con el carrito quieto y desarmado; se pierden al reiniciar el STM32.";
 
@@ -97,13 +99,23 @@ function setAttribute(element, key, value) {
   const text = String(value);
   if (element.getAttribute(key) !== text) element.setAttribute(key, text);
 }
+function renderHeader() {
+  if (!root) return;
+  const heading = selectedSection === "heading", autonomy = selectedSection === "autonomy";
+  setText(root.querySelector("[data-pid-title]"), heading ? "Control de ángulo PID" : autonomy ? "Navegación autónoma · 1 m" : "Control de velocidad PID");
+  setText(root.querySelector("[data-pid-explanation]"), heading
+    ? "Error angular = objetivo − medición. PID en radianes; salida de giro en rad/s. La vista muestra grados."
+    : autonomy ? "Avance con encoders e IMU · objetivo 1 m · velocidad 0.10 m/s · supervisión Xbox."
+      : rearGrouped ? groupExplanation : wheelExplanation);
+  setText(root.querySelector("[data-pid-status]"), heading || autonomy ? sectionStatus[selectedSection] : pidStatusText);
+}
 function renderPresentationState() {
   if (!root || !latestFrame) return;
   setData(root.querySelector(".pid-shell"), "state", presentationHeld ? "stale" : "live");
-  const status = root.querySelector("[data-pid-status]");
-  setText(status, presentationHeld
+  pidStatusText = presentationHeld
     ? `Última lectura PID · edad ${Math.floor(presentationAgeMs / 1000)} s · hasta 5 s`
-    : "Telemetría PID activa · lecturas recientes");
+    : "Telemetría PID activa · lecturas recientes";
+  renderHeader();
   for (const row of Object.values(tableRows)) {
     setData(row, "state", presentationHeld ? "stale" : "live");
     const valid = row.dataset.valid === "true";
@@ -130,7 +142,7 @@ function setRearGroup(grouped) {
   const rearLabel = tableRows.lb.querySelector("th");
   rearLabel.textContent = grouped ? "Traseros LB + RB" : "LB";
   rearLabel.title = grouped ? "Promedio de los motores traseros LB y RB" : names.lb;
-  root.querySelector("[data-pid-explanation]").textContent = grouped ? groupExplanation : wheelExplanation;
+  renderHeader();
   root.querySelector("[data-pid-caption]").textContent = grouped
     ? "Configuración y mediciones de los tres lazos"
     : "Configuración y mediciones por rueda";
@@ -286,11 +298,11 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
     <div class="pid-shell" data-section="pid">
       <div class="pid-heading">
         <div>
-          <h2>Control de velocidad PID</h2>
+          <h2 data-pid-title>Control de velocidad PID</h2>
           <p class="pid-explanation" data-pid-explanation>${wheelExplanation}</p>
         </div>
         <p data-pid-status>Sin telemetría PID</p>
-        <div class="pid-subviews" role="group" aria-label="Vista de control"><button type="button" data-pid-section="pid" aria-pressed="true">Ganancias y RPM</button><button type="button" data-pid-section="autonomy" aria-pressed="false">Prueba autónoma 1 m</button></div>
+        <div class="pid-subviews" role="group" aria-label="Vista de control"><button type="button" data-pid-section="pid" aria-pressed="true">Ganancias y RPM</button><button type="button" data-pid-section="autonomy" aria-pressed="false">Prueba autónoma 1 m</button><button type="button" data-pid-section="heading" aria-pressed="false">Control de ángulo</button></div>
       </div>
       <div class="pid-gain-editor" aria-label="Editar ganancias PID provisionales">
         <strong data-pid-edit-wheel>LF</strong>
@@ -334,9 +346,12 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
         <div class="pid-canvas-wrap"><canvas role="img" aria-label="Historial de referencia, velocidad medida y error en revoluciones por minuto, hasta 60 segundos"></canvas></div>
       </div>
       <div class="pid-autonomy-host" data-pid-autonomy hidden></div>
+      <div class="pid-autonomy-host" data-pid-heading hidden></div>
     </div>
   `;
   root = container;
+  selectedSection = "pid"; pidStatusText = "Sin telemetría PID";
+  sectionStatus = { autonomy: "Esperando telemetría de navegación N1", heading: "Esperando telemetría angular H1" };
   gainAction = onApplyGains; gainDirty = false; gainPending = false; latestFrame = null;
   rearGrouped = false;
   canvas = container.querySelector("canvas");
@@ -371,14 +386,17 @@ export function mountPidView(container, { onApplyGains = null } = {}) {
     finally { gainPending = false; renderGainEditor(); }
   });
   for (const button of container.querySelectorAll("[data-pid-section]")) button.addEventListener("click", () => {
-    const autonomy = button.dataset.pidSection === "autonomy";
-    container.querySelector(".pid-shell").dataset.section = autonomy ? "autonomy" : "pid";
+    const section = button.dataset.pidSection;
+    selectedSection = section;
+    container.querySelector(".pid-shell").dataset.section = section;
     for (const item of container.querySelectorAll("[data-pid-section]")) item.setAttribute("aria-pressed", String(item === button));
-    for (const selector of [".pid-gain-editor", ".pid-table-wrap", ".pid-chart"]) container.querySelector(selector).hidden = autonomy;
-    container.querySelector("[data-pid-autonomy]").hidden = !autonomy; queueDraw();
+    for (const selector of [".pid-gain-editor", ".pid-table-wrap", ".pid-chart"]) container.querySelector(selector).hidden = section !== "pid";
+    container.querySelector("[data-pid-autonomy]").hidden = section !== "autonomy";
+    container.querySelector("[data-pid-heading]").hidden = section !== "heading"; renderHeader(); queueDraw();
   });
   clearPidView();
-  return { autonomyContainer: container.querySelector("[data-pid-autonomy]"),
+  return { autonomyContainer: container.querySelector("[data-pid-autonomy]"), headingContainer: container.querySelector("[data-pid-heading]"),
+    setSectionStatus(section, value) { if (section === "heading" || section === "autonomy") { sectionStatus[section] = value; renderHeader(); } },
     setPresentationState({ ageMs = 0, held = false } = {}) {
       if (!latestFrame) return;
       presentationHeld = held; presentationAgeMs = ageMs;
@@ -469,7 +487,7 @@ export function clearPidView() {
     setData(row, "state", "waiting");
     for (const cell of row.querySelectorAll("[data-pid-field]")) { setText(cell, "—"); setProperty(cell, "title", ""); }
   }
-  setText(root.querySelector("[data-pid-status]"), "Sin telemetría PID");
+  pidStatusText = "Sin telemetría PID"; renderHeader();
   queueDraw();
   renderGainEditor();
 }

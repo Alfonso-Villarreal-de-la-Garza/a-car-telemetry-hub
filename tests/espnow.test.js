@@ -6,7 +6,7 @@ import { lineReader } from "../public/telemetry.js";
 import { ImuTracker } from "../public/imu.js";
 import { NavigationRecorder } from "../public/navigation.js";
 import { parseDiagnosticFrame } from "../public/diagnostics.js";
-import { remoteWire } from "../public/remote-control.js";
+import { float32Bits, remoteWire } from "../public/remote-control.js";
 
 const fixture = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8").trimEnd().split(/\r?\n/);
 const diagnostic = { ...parseDiagnosticFrame(fixture("diagnostic_wire.txt")[0]), age_ms: 100 };
@@ -126,6 +126,21 @@ test("duplicate, malformed, old and stale packets cannot renew any callbacks or 
   assert.equal(h.bridge.acceptLine(wire(snapshot({ sequence: 8, age_ms: 1000 }))).kind, "waiting");
   assert.equal(h.seen.snapshots.length, 1);
   h.bridge.stop();
+});
+
+test("heading H1 callback follows N1 and includes receiver age without replay renewal or malformed payloads", () => {
+  let now = 0; const seen = [];
+  const bridge = startEspNowTelemetry({ clock: () => now, setTimeoutImpl: () => 1, clearTimeoutImpl() {},
+    onAutonomy(value, age) { seen.push(["n1", value, age]); }, onHeading(value, age) { seen.push(["h1", value, age]); } });
+  const n1 = remoteWire("N1,91,1,1,1000,0,0,63,0,0,0,1000,0,0,0,0,0,1000").trim();
+  const h1 = remoteWire(`H1,91,1,1,1000,0,0,0,0,0,0,${float32Bits(.3)},0,0,0`).trim();
+  const value = snapshot({ navigation: { autonomy: { wire: n1, age_ms: 20 } }, heading: { wire: h1, age_ms: 30 } });
+  bridge.acceptLine(wire(value)); assert.deepEqual(seen, [["n1", n1, 70], ["h1", h1, 80]]);
+  now = 200; bridge.acceptLine(wire(value)); assert.equal(seen.length, 2);
+  let sequence = 8;
+  for (const heading of [{ wire: h1, age_ms: -1 }, { wire: "x".repeat(257), age_ms: 0 }, [], null])
+    bridge.acceptLine(wire(snapshot({ sequence: sequence++, heading })));
+  assert.equal(seen.length, 2); bridge.stop();
 });
 
 test("receiver reboot retires old USB sessions without reviving a duplicate radio snapshot", () => {

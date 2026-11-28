@@ -38,6 +38,12 @@ error y duty. Error = referencia − medición.
 
 ## Configuración PID y prueba de un metro
 
+**PID → Control de ángulo** añade una referencia de −180° a 180°, ganancias
+angulares, activación, parada y lectura de objetivo/error/giro. Cero conserva
+el marco actual y el signo positivo gira a la izquierda. Requiere el nuevo
+conjunto STM32 + carrito v27 + receptor v4; la prueba física está pendiente.
+[Operación y límites](docs/CONTROL_ANGULAR_PID.md).
+
 La tabla PID y su gráfica conservan la última lectura durante cinco segundos
 desde su origen, mostrando su edad cuando deja de ser reciente. Los duplicados
 no renuevan ese plazo; desconectar o cambiar de arranque borra la presentación.

@@ -10,6 +10,7 @@ import * as espNowProtocol from "../public/espnow.js";
 import * as lidarProtocol from "../public/lidar.js";
 import * as remoteProtocol from "../public/remote-control.js";
 import { AutonomyRun } from "../public/autonomy-ui.js";
+import { HeadingRun } from "../public/heading-ui.js";
 import { createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView } from "../public/waypoints.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
@@ -27,7 +28,7 @@ const lines = time => [
 function harness({ navigation = null, waypoint = null, imuCommitRejected = false } = {}) {
   const elements = new Map();
   const captures = { blob: null, wireless: null, stops: 0, navigation: [], pid: null, pidClears: 0,
-    pidUpdates: 0, pidPresentation: null, pidRemote: null };
+    pidUpdates: 0, pidPresentation: null, pidRemote: null, pidSections: {} };
   const clock = { now: 0 };
   class Element {
     textContent = ""; value = ""; disabled = false; hidden = false; open = false;
@@ -58,8 +59,9 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
   const timers = new Map();
   const setTimer = (callback, delay = 0) => { const id = nextTimer++; timers.set(id, { callback, due: clock.now + delay }); return id; };
   const dependencies = {
-    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, ...remoteProtocol, AutonomyRun,
+    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, ...remoteProtocol, AutonomyRun, HeadingRun,
     mountAutonomyView() { return { render() {} }; },
+    mountHeadingView() { return { render() {} }; },
     createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView, directWifiUrl, wirelessManualCaption, parseWirelessSnapshot,
     mountLidarView() { return { render(view, range) { captures.lidar = { view, range }; } }; },
     mountMappingView() { return {
@@ -73,6 +75,7 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
     mountPidView() { return {
       setPresentationState(value) { captures.pidPresentation = value; },
       setRemoteState(value) { captures.pidRemote = value; },
+      setSectionStatus(section, value) { captures.pidSections[section] = value; },
     }; },
     updatePidView(frame) { captures.pid = frame; captures.pidUpdates++; },
     clearPidView() { captures.pid = null; captures.pidPresentation = null; captures.pidClears++; },
@@ -305,6 +308,28 @@ test("actual app reports fresh autonomous N1 instead of disarmed manual intent, 
   assert.equal(h.get("status").dataset.state,"waiting");
   h.clock.now=900; send(6,{motorState:3,motorFaults:1});
   assert.match(h.get("status").textContent,/Falla de motores 0x1/); assert.equal(h.get("status").dataset.state,"error");
+});
+
+test("actual app routes same-epoch H1 into the angle controller and never claims live heading control after freshness expiry", () => {
+  const h = harness(); h.api.prepareLidarPort({}); const receive = h.api.createSerialReceiver();
+  const send = (sequence, mode, state = 1, headingBoot = 91) => {
+    const value = JSON.parse(pidEnvelope(sequence));
+    value.snapshot.lines[1] = value.snapshot.lines[1].replace("state=0", "state=2");
+    value.snapshot.navigation = { autonomy: { wire: remoteProtocol.remoteWire(`N1,91,1,${sequence},1000,${state},0,23,0,0,10000,0,0,0,80000,20000,-20000,0`).trim(), age_ms: 0 } };
+    value.snapshot.heading = { wire: remoteProtocol.remoteWire(`H1,${headingBoot},1,${sequence},1000,${mode},90000,80000,0,1000,0,${remoteProtocol.float32Bits(.3)},0,0,0`).trim(), age_ms: 0 };
+    receive(JSON.stringify(value) + "\n");
+  };
+  send(1, 1);
+  assert.match(h.get("status").textContent, /Control de ángulo activo/);
+  assert.equal(h.captures.pidSections.heading, "Telemetría angular H1 recibida");
+  assert.equal(h.captures.pidSections.autonomy, "Telemetría de navegación N1 recibida");
+  h.advanceTo(600); h.api.renderRemoteControls();
+  assert.doesNotMatch(h.get("status").textContent, /Control de ángulo activo/);
+  assert.equal(h.captures.pidSections.heading, "Telemetría angular H1 recibida", "the visual angular header does not flicker at the 600 ms command deadline");
+  send(2, 1, 1, 92);
+  assert.doesNotMatch(h.get("status").textContent, /Control de ángulo activo/, "another boot H1 cannot become current angle control");
+  send(3, 0);
+  assert.doesNotMatch(h.get("status").textContent, /Control de ángulo activo/, "distance mode is never labelled angle control");
 });
 
 test("actual app publishes complete L1 scans separately from P1 and clears them at five seconds", () => {

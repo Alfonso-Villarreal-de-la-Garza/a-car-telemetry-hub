@@ -1,0 +1,54 @@
+{
+  "date_local": "2026-11-27",
+  "status": "software_verified_not_uploaded",
+  "upload_attempted": false,
+  "physical_heading_accuracy_verified": false,
+  "gui_tests_passed": 268,
+  "gui_tests_failed": 0,
+  "syntax_check": "passed",
+  "gui_sources_sha256": {
+    "public/heading-ui.js": "14dc4fd650d5fa17302169cc17a8157d071b47946e842f90cda38f0a2ec19203",
+    "public/remote-control.js": "e6d6f84af28c5dc7a9298c3ab6f6a644c8b98fc7539fc5e99ea9a540c0fadbcd",
+    "public/pid.js": "0e38c6f5457cbb3ca36f5827df0eca8fb2c69464df0713c05465496d88e33ec6",
+    "public/app.js": "30b9168e9a31025170a6b78d66c281a435f2a78a978175ca1735e6269a1250c6",
+    "public/espnow.js": "b1d4b020835a3b7d7b39ef5b335937a73bc2eece417bb7d65339dc0b3fae40fc"
+  },
+  "gui_visual": {
+    "viewport": [
+      1422,
+      791
+    ],
+    "document": [
+      1422,
+      791
+    ],
+    "scroll_required": false,
+    "state": "disconnected; real readings absent",
+    "screenshot": "captures/heading_control_20261127/gui_angle.jpg"
+  },
+  "parameters": {
+    "kp": 1.5,
+    "ki": 0,
+    "kd": 0.15,
+    "kp_range": [
+      0.001,
+      10
+    ],
+    "ki_kd_range": [
+      0,
+      3
+    ],
+    "max_rate_rad_s": 0.6,
+    "max_acceleration_rad_s2": 1.2,
+    "acquire_tolerance_deg": 2,
+    "release_tolerance_deg": 3,
+    "sampling_s": 0.01,
+    "zero_on_start": false
+  },
+  "pending": [
+    "Upload matched STM32 + ESP car27 + receiver4",
+    "Calibrate with rigid IMU mount",
+    "Verify physical turn sign with small target",
+    "Measure return to existing zero; tune provisional gains"
+  ]
+}
