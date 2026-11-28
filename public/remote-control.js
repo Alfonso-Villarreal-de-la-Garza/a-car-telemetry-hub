@@ -1,4 +1,4 @@
-export const REMOTE_OP = Object.freeze({ PID: 1, START: 2, STOP: 3, HEARTBEAT: 4, IMU_CALIBRATE: 5, NAV_ZERO: 6, HEADING_START: 7, HEADING_PID: 8 });
+export const REMOTE_OP = Object.freeze({ PID: 1, START: 2, STOP: 3, HEARTBEAT: 4, IMU_CALIBRATE: 5, NAV_ZERO: 6 });
 export const REMOTE_MAX_AGE_MS = 600;
 export const REMOTE_GAIN_MIN = 0;
 export const REMOTE_GAIN_MAX = 10;
@@ -24,23 +24,6 @@ export function validatePidGains(values) {
   }
   return { valid: true, gains, message: "" };
 }
-export const HEADING_GAIN_LIMITS = Object.freeze({ kp: 10, ki: 3, kd: 3 });
-export const HEADING_KP_MIN = .001;
-export function validateHeadingGains(values) {
-  const checked = validatePidGains(values);
-  if (!checked.valid) return checked;
-  if (checked.gains.kp < HEADING_KP_MIN)
-    return { valid: false, key: "kp", message: "Kp angular debe estar entre 0.001 y 10; Ki y Kd pueden ser cero." };
-  for (const key of PID_GAIN_KEYS) if (checked.gains[key] > HEADING_GAIN_LIMITS[key])
-    return { valid: false, key, message: `${key.toUpperCase()}: el límite permitido es de 0 a ${HEADING_GAIN_LIMITS[key]}.` };
-  return checked;
-}
-export function encodeHeadingReference(degrees) {
-  if (typeof degrees !== "number" || !Number.isFinite(degrees) || Math.abs(degrees) > 180)
-    throw new RangeError("El ángulo debe estar entre −180 y 180 grados.");
-  return Math.round(degrees * 1000) + 180000;
-}
-const startsMotion = op => op === REMOTE_OP.START || op === REMOTE_OP.HEADING_START;
 const uint32 = value => Number.isInteger(value) && !Object.is(value, -0) && value >= 0 && value <= 0xffffffff;
 const newer = (value, previous) => value !== previous && ((value - previous) >>> 0) < 0x80000000;
 const wheelNames = ["lf", "rf", "lb", "rb"];
@@ -77,19 +60,15 @@ export function bitsFloat32(value) {
 export function encodeRemoteCommand(value) {
   const fields = [value.clientSession, value.request, value.carSession, value.bootId, value.telemetrySequence,
     value.op, value.wheel ?? 0, value.a ?? 0, value.b ?? 0, value.c ?? 0];
-  if (!fields.every(uint32) || fields.slice(0, 4).some(number => number === 0) || !Object.values(REMOTE_OP).includes(value.op) ||
+  if (!fields.every(uint32) || fields.slice(0, 4).some(number => number === 0) || ![1, 2, 3, 4, 5, 6].includes(value.op) ||
       fields[6] > 3 || (value.op !== REMOTE_OP.PID && fields[6] !== 0)) throw new TypeError("Comando remoto no válido.");
-  if (value.op === REMOTE_OP.HEADING_START && (fields[7] > 360000 || fields[8] !== 0 || fields[9] !== 0))
-    throw new RangeError("Referencia angular no válida.");
-  if (value.op === REMOTE_OP.HEADING_PID && !validateHeadingGains(Object.fromEntries(PID_GAIN_KEYS.map((key, index) => [key, bitsFloat32(fields[7 + index])]))).valid)
-    throw new RangeError("Ganancias angulares fuera de rango.");
   const line = remoteWire(`C1,${fields.join(",")}`);
   if (line.length > 192) throw new RangeError("Comando remoto demasiado largo.");
   return line;
 }
 export function parseRemoteAck(line) {
   const value = decodeRemoteWire(line, "A1", 6, 160);
-  if (!value || !value.every(uint32) || !value[0] || !value[1] || value[2] < 1 || value[2] > 8) return null;
+  if (!value || !value.every(uint32) || !value[0] || !value[1] || value[2] < 1 || value[2] > 6) return null;
   const [clientSession, request, op, status, bootId, detail] = value;
   return { clientSession, request, op, status, bootId, detail };
 }
@@ -120,7 +99,6 @@ export class RemoteCommandClient {
     if (!uint32(this.clientSession) || !this.clientSession) throw new TypeError("Sesión local no válida.");
     this.requestNumber = 0; this.context = null; this.pending = new Map(); this.retiredBindings = []; this.heartbeatBinding = null;
     this.waitingConfiguration = null;
-    this.headingReadback = null;
   }
   get busy() { return this.pending.size > 0 || this.waitingConfiguration !== null; }
   setContext(value) {
@@ -153,7 +131,7 @@ export class RemoteCommandClient {
       remoteContextProblem({ ...context, ageMs: 0, receivedAt: now }, now, { disarmed: true }) === null;
   }
   async requestConfiguration(op, args = {}) {
-    if (![REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.NAV_ZERO, REMOTE_OP.HEADING_PID].includes(op))
+    if (![REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.NAV_ZERO].includes(op))
       throw new TypeError("Solo se puede esperar telemetría para una orden de configuración.");
     if (this.busy) throw new Error("Espera la confirmación de la orden anterior.");
     const problem = this.problem({ disarmed: true });
@@ -207,27 +185,22 @@ export class RemoteCommandClient {
     const context = this.context;
     const problem = op === REMOTE_OP.STOP ? (!context?.connected || context.source !== "espnow" ? "No hay conexión USB para enviar STOP." : null)
       : op === REMOTE_OP.HEARTBEAT ? (!this.ownsHeartbeat() ? "No existe una prueba propia de esta sesión para supervisar." : null)
-      : this.problem({ disarmed: [REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.NAV_ZERO, REMOTE_OP.HEADING_PID, REMOTE_OP.HEADING_START].includes(op) });
+      : this.problem({ disarmed: [REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.NAV_ZERO].includes(op) });
     if (problem) throw new Error(problem);
     if (track && this.pending.size && op !== REMOTE_OP.STOP) throw new Error("Espera la confirmación de la orden anterior.");
-    if (gains) {
-      if (op === REMOTE_OP.HEADING_PID) {
-        const checked = validateHeadingGains(gains); if (!checked.valid) throw new RangeError(checked.message);
-      }
-      [a, b, c] = [gains.kp, gains.ki, gains.kd].map(float32Bits);
-    }
+    if (gains) { [a, b, c] = [gains.kp, gains.ki, gains.kd].map(float32Bits); }
     const request = this.requestNumber = (this.requestNumber + 1) >>> 0 || 1;
     const command = { clientSession: this.clientSession, request, carSession: context.carSession,
       bootId: context.bootId, telemetrySequence: context.telemetrySequence, op, wheel, a, b, c };
     const wire = encodeRemoteCommand(command);
-    if (startsMotion(op)) this.heartbeatBinding = { carSession: context.carSession, bootId: context.bootId, request, op };
+    if (op === REMOTE_OP.START) this.heartbeatBinding = { carSession: context.carSession, bootId: context.bootId, request };
     if (op === REMOTE_OP.STOP) this.releaseHeartbeat();
     let promise, entry;
     if (track) {
       promise = new Promise((resolve, reject) => {
         entry = { command, resolve, reject, sentAt: this.clock(), ack: null, readback: false,
-          gains: gains || op === REMOTE_OP.HEADING_PID ? { kp: bitsFloat32(a), ki: bitsFloat32(b), kd: bitsFloat32(c) } : null };
-        entry.timer = this.setTimeout(() => this.finish(request, new Error(entry.ack && entry.gains
+          gains: gains ? { kp: bitsFloat32(a), ki: bitsFloat32(b), kd: bitsFloat32(c) } : null };
+        entry.timer = this.setTimeout(() => this.finish(request, new Error(entry.ack && gains
           ? "El carrito aceptó la orden, pero falta confirmar las ganancias por telemetría." : "No llegó confirmación del carrito; no se repite la orden.")), 2500);
         this.pending.set(request, entry);
       });
@@ -236,13 +209,13 @@ export class RemoteCommandClient {
     }
     this.onChange();
     try { await this.write(wire, { ...command, sentAt: this.clock() }); }
-    catch (error) { if (startsMotion(op)) this.releaseHeartbeat(); if (track) this.finish(request, error); else throw error; }
+    catch (error) { if (op === REMOTE_OP.START) this.releaseHeartbeat(); if (track) this.finish(request, error); else throw error; }
     return track ? promise : { sent: true, request };
   }
   finish(request, error = null) {
     const entry = this.pending.get(request); if (!entry) return;
     this.pending.delete(request); this.clearTimeout(entry.timer);
-    if (error && startsMotion(entry.command.op) && this.heartbeatBinding?.request === request) this.releaseHeartbeat();
+    if (error && entry.command.op === REMOTE_OP.START && this.heartbeatBinding?.request === request) this.releaseHeartbeat();
     if (error) entry.reject(error); else entry.resolve({ ...entry.ack, verified: Boolean(entry.gains) });
     this.onChange();
   }
@@ -260,26 +233,11 @@ export class RemoteCommandClient {
   acceptPid(frame, ageMs = 0) {
     if (!frame?.readings || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= REMOTE_MAX_AGE_MS || this.problem()) return;
     for (const [request, entry] of this.pending) {
-      if (entry.command.op !== REMOTE_OP.PID || !entry.gains || this.clock() - ageMs < entry.sentAt) continue;
+      if (!entry.gains || this.clock() - ageMs < entry.sentAt) continue;
       const actual = frame.readings[wheelNames[entry.command.wheel]];
       entry.readback = actual && ["kp", "ki", "kd"].every(key => Number.isFinite(actual[key]) && actual[key] >= 0 && actual[key] <= REMOTE_GAIN_MAX && float32Bits(actual[key]) === float32Bits(entry.gains[key]));
       if (entry.ack && entry.readback) this.finish(request);
     }
-  }
-  acceptHeading(record, ageMs, navigation) {
-    if (!record || !navigation || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= REMOTE_MAX_AGE_MS || this.problem() ||
-        record.bootId !== this.context?.bootId || record.bootId !== navigation.bootId || record.frameSequence !== navigation.frameSequence) return false;
-    const previous = this.headingReadback;
-    if (previous && previous.bootId === record.bootId && previous.frameSequence === record.frameSequence && !newer(record.sequence, previous.sequence)) return false;
-    const gains = { kp: bitsFloat32(record.kpBits), ki: bitsFloat32(record.kiBits), kd: bitsFloat32(record.kdBits) };
-    if (!validateHeadingGains(gains).valid) return false;
-    this.headingReadback = record;
-    for (const [request, entry] of this.pending) {
-      if (entry.command.op !== REMOTE_OP.HEADING_PID || !entry.gains || this.clock() - ageMs < entry.sentAt) continue;
-      entry.readback = PID_GAIN_KEYS.every(key => float32Bits(gains[key]) === float32Bits(entry.gains[key]));
-      if (entry.ack && entry.readback) this.finish(request);
-    }
-    return true;
   }
   cancel(message = "Orden cancelada; no se reinicia automáticamente.") {
     this.cancelWaitingConfiguration(message);

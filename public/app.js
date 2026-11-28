@@ -9,7 +9,6 @@ import { LidarTracker, LidarCommandGate, mountLidarView } from "./lidar.js";
 import { mountMappingView } from "./mapping-ui.js";
 import { RemoteCommandClient, REMOTE_OP } from "./remote-control.js";
 import { AutonomyRun, mountAutonomyView } from "./autonomy-ui.js";
-import { HeadingRun, mountHeadingView } from "./heading-ui.js";
 
 const pidView = mountPidView(document.getElementById("pid-view"), { onApplyGains: applyPidGains });
 const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
@@ -103,29 +102,16 @@ const remoteClient = new RemoteCommandClient({ write: writeRemoteCommand, clock:
   onChange: renderRemoteControls, setTimeoutImpl: setTimeout, clearTimeoutImpl: clearTimeout });
 const autonomyRun = new AutonomyRun(remoteClient, { clock: () => performance.now(), onChange: renderRemoteControls,
   setIntervalImpl: setInterval, clearIntervalImpl: clearInterval });
-const headingRun = new HeadingRun(remoteClient, { clock: () => performance.now(), onChange: renderRemoteControls,
-  setIntervalImpl: setInterval, clearIntervalImpl: clearInterval });
 const autonomyView = mountAutonomyView(pidView?.autonomyContainer, { run: autonomyRun,
   calibrate: () => sendRemoteConfiguration(REMOTE_OP.IMU_CALIBRATE, "Calibración aceptada: conserva el carrito inmóvil y espera el estado de la IMU."),
   zero: () => sendRemoteConfiguration(REMOTE_OP.NAV_ZERO, "Cero de posición fusionada y giro aceptado; las cuentas originales de los encoders se conservan. Espera la nueva referencia."),
   download: downloadAutonomyEvidence });
-const headingView = mountHeadingView(pidView?.headingContainer, { run: headingRun,
-  calibrate: () => sendRemoteConfiguration(REMOTE_OP.IMU_CALIBRATE, "Calibración solicitada; conserva el carrito quieto."),
-  zero: () => sendRemoteConfiguration(REMOTE_OP.NAV_ZERO, "Cero de navegación aceptado; el objetivo angular usa este marco.") });
 
 function renderRemoteControls() {
   renderPidPresentation();
   pidView?.setRemoteState?.({ problem: remoteClient.problem({ disarmed: true }), pending: remoteClient.busy,
     allowWait: remoteClient.configurationMayWait() });
   autonomyView?.render();
-  headingView?.render();
-  const headingDisplay = headingRun.headingPresentation(), navigationDisplay = autonomyRun.presentation();
-  pidView?.setSectionStatus?.("heading", headingDisplay
-    ? headingDisplay.held ? `Lectura angular retenida · edad ${Math.floor(headingDisplay.ageMs / 1000)} s` : "Telemetría angular H1 recibida"
-    : "Esperando telemetría angular H1");
-  pidView?.setSectionStatus?.("autonomy", navigationDisplay
-    ? navigationDisplay.ageMs >= 1500 ? `Navegación retenida · edad ${Math.floor(navigationDisplay.ageMs / 1000)} s` : "Telemetría de navegación N1 recibida"
-    : "Esperando telemetría de navegación N1");
   if (/^(?:ESP-NOW · USB · último estado recibido|Wi-Fi ·)/.test(status.textContent)) renderVehicleWirelessCaption();
 }
 
@@ -137,14 +123,13 @@ function renderVehicleWirelessCaption(manual = null, source = null, ageMs = 0) {
   const manualFresh = now >= saved.receivedAt && now - saved.receivedAt < 1000;
   const control = diagnosticControlIsFresh(now) ? lastControl : null;
   const activeNavigation = autonomyRun.fresh(now) && autonomyRun.record.state === 1;
-  const activeHeading = headingRun.headingFresh(now) && headingRun.heading.mode === 1 && headingRun.record.state === 1;
   let caption = wirelessManualCaption(saved.manual);
   if (control?.faults || control?.state === 3) caption = { text: `Wi-Fi · Falla de motores 0x${control.faults.toString(16).toUpperCase()} · ${saved.manual.connected ? "Xbox conectado" : "Xbox desconectado"}`, state: "error" };
   else if (manualFresh && (saved.manual.faults || saved.manual.stm_state === 4)) { /* Preserve the authoritative fault caption. */ }
   else if (activeNavigation || control?.state === 2) {
     const guard = !manualFresh ? " · estado del mando sin actualizar" : !saved.manual.connected
       ? " · supervisión Xbox perdida" : !saved.manual.ble_guard ? " · Xbox sin supervisión" : saved.manual.ack_age > 300 ? " · sin respuesta reciente del STM32" : "";
-    caption = { text: `Wi-Fi · ${activeHeading ? "Control de ángulo activo" : activeNavigation ? "Navegación autónoma activa" : "Motores activos · sin estado autónomo reciente"} · ${saved.manual.connected ? "Xbox conectado" : "Xbox desconectado"}${guard}`, state: guard ? "waiting" : "live" };
+    caption = { text: `Wi-Fi · ${activeNavigation ? "Navegación autónoma activa" : "Motores activos · sin estado autónomo reciente"} · ${saved.manual.connected ? "Xbox conectado" : "Xbox desconectado"}${guard}`, state: guard ? "waiting" : "live" };
   } else if (!manualFresh) caption = { text: "Wi-Fi · sin datos recientes del carrito", state: "waiting" };
   setStatus(saved.source === "espnow" ? caption.text.replace(/^Wi-Fi/, "ESP-NOW · USB · último estado recibido") : caption.text, caption.state);
 }
@@ -155,7 +140,7 @@ async function applyPidGains(wheel, gains) {
 
 async function sendRemoteConfiguration(op, notice) {
   await remoteClient.requestConfiguration(op);
-  autonomyRun.notice = notice; headingRun.notice = notice; renderRemoteControls();
+  autonomyRun.notice = notice; renderRemoteControls();
 }
 
 function downloadAutonomyEvidence(csv) {
@@ -180,8 +165,8 @@ async function writeRemoteCommand(wire, command) {
   try { await job; } finally { remoteQueued--; }
 }
 
-document.addEventListener?.("visibilitychange", () => { autonomyRun.setHidden(document.visibilityState !== "visible"); headingRun.setHidden(document.visibilityState !== "visible"); });
-window.addEventListener("pagehide", () => { autonomyRun.setHidden(true); headingRun.setHidden(true); });
+document.addEventListener?.("visibilitychange", () => autonomyRun.setHidden(document.visibilityState !== "visible"));
+window.addEventListener("pagehide", () => autonomyRun.setHidden(true));
 setInterval(renderRemoteControls, 100);
 
 function renderLidar() {
@@ -515,7 +500,7 @@ function setStatus(message, state = "idle") {
 function setMode(next) {
   if (next !== mode) {
     resetPidPresentation();
-    autonomyRun.disconnect(); headingRun.disconnect(); remoteClient.setContext(null);
+    autonomyRun.disconnect(); remoteClient.setContext(null);
     wirelessCaptionState = null;
     clearLidar();
     diagnosticReceivedAt = null;
@@ -879,8 +864,7 @@ function snapshotCallbacks(source) {
       renderRemoteControls();
     },
     onRemoteAck(wire, ageMs) { remoteClient.acceptAck(wire, ageMs); renderRemoteControls(); },
-    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); headingRun.accept(wire, ageMs); renderVehicleWirelessCaption(); renderRemoteControls(); },
-    onHeading(wire, ageMs) { headingRun.acceptHeading(wire, ageMs); renderVehicleWirelessCaption(); renderRemoteControls(); },
+    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); renderVehicleWirelessCaption(); renderRemoteControls(); },
     onSnapshot(snapshot, reset, timing = {}) {
       if (reset) {
         mappingView.disconnect();
@@ -921,7 +905,7 @@ function snapshotCallbacks(source) {
       diagnosticTransport = value; renderDiagnostics();
     },
     onReset() {
-      autonomyRun.disconnect(); headingRun.disconnect(); remoteClient.setContext(null);
+      autonomyRun.disconnect(); remoteClient.setContext(null);
       mappingView.disconnect();
       resetLocalReferences(); lastWheelSnapshot = null; clearReadings(); clearSensors();
       waypointEditor.clearPosePresentation?.(); renderOdometry();
@@ -982,7 +966,7 @@ async function connectSerial() {
       endState = error.name === "NotFoundError" ? "idle" : "error";
     }
   } finally {
-    autonomyRun.disconnect(); headingRun.disconnect(); remoteClient.setContext(null);
+    autonomyRun.disconnect(); remoteClient.setContext(null);
     serialPort = null; ++serialConnectionToken;
     await lidarWrites.catch(() => {});
     usbBridge?.stop(); usbBridge = null;
@@ -1063,8 +1047,7 @@ wifi.addEventListener("click", () => {
 demo.addEventListener("click", startDemo);
 disconnect.addEventListener("click", async () => {
   if (reader) {
-    if (headingRun.active) await headingRun.stop("Cierre USB solicitado: parada enviada; vuelve a iniciar manualmente.");
-    else if (autonomyRun.active || autonomyRun.record?.state === 1) await autonomyRun.stop("Cierre USB solicitado: parada enviada; vuelve a iniciar manualmente.");
+    if (autonomyRun.active || autonomyRun.record?.state === 1) await autonomyRun.stop("Cierre USB solicitado: parada enviada; vuelve a iniciar manualmente.");
     stopped = true;
     setMode("closing");
     clearTimeout(staleTimer);

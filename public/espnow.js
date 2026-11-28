@@ -30,7 +30,7 @@ export function parseEspNowEnvelope(line) {
 export function startEspNowTelemetry({
   onSnapshot, onWaiting, onDiagnostic = () => {}, onNavigation = () => {}, onImu = () => {},
   onNetwork = () => {}, onManual = () => {}, onTransport = () => {}, onReset = () => {},
-  onRemoteContext = () => {}, onRemoteAck = () => {}, onAutonomy = () => {}, onHeading = () => {},
+  onRemoteContext = () => {}, onRemoteAck = () => {}, onAutonomy = () => {},
   clock = () => performance.now(), setTimeoutImpl = setTimeout, clearTimeoutImpl = clearTimeout,
 } = {}) {
   const tracker = new WirelessSnapshotTracker();
@@ -80,9 +80,6 @@ export function startEspNowTelemetry({
       const autonomy = value.navigation?.autonomy;
       if (autonomy && typeof autonomy === "object" && !Array.isArray(autonomy) && typeof autonomy.wire === "string" && autonomy.wire.length <= 256 && uint32(autonomy.age_ms))
         onAutonomy(autonomy.wire, autonomy.age_ms + envelope.transportAgeMs);
-      const heading = value.heading;
-      if (heading && typeof heading === "object" && !Array.isArray(heading) && typeof heading.wire === "string" && heading.wire.length <= 256 && uint32(heading.age_ms))
-        onHeading(heading.wire, heading.age_ms + envelope.transportAgeMs);
       if (value.network && typeof value.network === "object" && !Array.isArray(value.network)) onNetwork(value.network);
     }
     if (result.kind === "fresh") {

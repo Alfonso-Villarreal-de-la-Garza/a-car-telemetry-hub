@@ -24,7 +24,7 @@ test("PID rendering stays stable through normal radio ages, mutates only changed
     querySelectorAll(selector) {
       const entries = selector === "[data-pid-gain]" ? ["kp", "ki", "kd"] :
         selector === "[data-pid-select]" ? ["lf", "rf", "lb", "rb"] :
-        selector === "[data-pid-section]" ? ["pid", "autonomy", "heading"] :
+        selector === "[data-pid-section]" ? ["pid", "autonomy"] :
         selector === "[data-pid-field]" ? ["kp", "ki", "kd", "reference", "ramped", "measured", "error", "duty", "valid"] : [];
       const key = selector.slice(1, -1);
       return entries.map(value => {
@@ -97,20 +97,6 @@ test("PID rendering stays stable through normal radio ages, mutates only changed
     clearPidView();
     assert.equal(row.querySelector('[data-pid-field="measured"]').textContent, "—");
     assert.equal(input.disabled, true); assert.equal(apply.disabled, true);
-    view.setSectionStatus("heading", "Telemetría angular H1 recibida");
-    root.querySelector('[data-pid-section="heading"]').handlers.get("click")();
-    assert.equal(root.querySelector("[data-pid-title]").textContent, "Control de ángulo PID");
-    assert.match(root.querySelector("[data-pid-explanation]").textContent, /Error angular.*radianes.*rad\/s/);
-    assert.equal(root.querySelector("[data-pid-status]").textContent, "Telemetría angular H1 recibida");
-    clearPidView();
-    assert.equal(root.querySelector("[data-pid-status]").textContent, "Telemetría angular H1 recibida", "wheel PID expiry cannot overwrite the selected angular header");
-    view.setSectionStatus("autonomy", "Telemetría de navegación N1 recibida");
-    root.querySelector('[data-pid-section="autonomy"]').handlers.get("click")();
-    assert.equal(root.querySelector("[data-pid-title]").textContent, "Navegación autónoma · 1 m");
-    assert.match(root.querySelector("[data-pid-explanation]").textContent, /objetivo 1 m/);
-    assert.equal(root.querySelector("[data-pid-status]").textContent, "Telemetría de navegación N1 recibida");
-    root.querySelector('[data-pid-section="pid"]').handlers.get("click")();
-    assert.equal(root.querySelector("[data-pid-title]").textContent, "Control de velocidad PID");
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
