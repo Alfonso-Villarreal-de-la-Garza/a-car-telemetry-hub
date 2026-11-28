@@ -109,6 +109,49 @@ function boundRoute() {
   route.points = [{ x: 1, y: 2 }, { x: 1, y: 3 }]; return route;
 }
 
+test("first Xbox checkpoint preserves its event heading for the return mission, independently of current P1", () => {
+  const h = editorHarness();
+  try {
+    h.editor.acceptPose(pose({ x_mm: 0, y_mm: 0, heading_mdeg: 0 })); h.get("wp-record").click();
+    h.editor.acceptPose(pose({ seq: 11, time_ms: 1100, x_mm: 0, y_mm: 0, heading_mdeg: 47000 }));
+    h.editor.acceptCapture({ session: 7, seq: 1, pressed_ms: 1110, accepted: 1, reason: 0, boot_id: 31, frame_seq: 2,
+      pose_seq: 11, pose_ms: 1100, x_mm: 0, y_mm: 0, heading_mdeg: 45000, pose_age_ms: 10 });
+    assert.equal(h.editor.getRoute().frame.home_heading_deg, 45);
+    h.editor.acceptPose(pose({ seq: 12, time_ms: 1200, x_mm: 1000, y_mm: 0, heading_mdeg: 90000 }));
+    h.editor.acceptCapture({ session: 7, seq: 2, pressed_ms: 1210, accepted: 1, reason: 0, boot_id: 31, frame_seq: 2,
+      pose_seq: 12, pose_ms: 1200, x_mm: 1000, y_mm: 0, heading_mdeg: 90000, pose_age_ms: 10 });
+    assert.equal(h.editor.getRoute().frame.home_heading_deg, 45);
+    h.get("wp-save").click(); assert.equal(parseRoute(h.data.get(ROUTE_DRAFT_KEY)).frame.home_heading_deg, 45);
+  } finally { h.destroy(); }
+});
+
+test("autonomous route lock pauses Xbox capture and blocks editing without changing raw coordinates", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    h.editor.acceptPose(pose()); h.get("wp-record").click(); const before = h.editor.getRoute();
+    h.editor.setPursuitState({ locked: true });
+    assert.equal(h.get("wp-record").disabled, true); assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false");
+    assert.equal(h.get("wp-clear").disabled, true);
+    assert.throws(() => h.editor.captureHomeHeading(), /Detén/);
+    h.get("wp-map").emit("pointerdown", { button: 0, clientX: 350, clientY: 150, pointerId: 1 });
+    assert.deepEqual(h.editor.getRoute(), before);
+    h.editor.setPursuitState({ locked: false }); assert.equal(h.get("wp-record").disabled, false);
+    assert.equal(h.get("wp-record").getAttribute("aria-pressed"), "false", "unlock never resumes capture automatically");
+  } finally { h.destroy(); }
+});
+
+test("old drawn routes require an explicit orientation capture at the first point", () => {
+  const h = editorHarness(boundRoute());
+  try {
+    h.editor.acceptPose(pose()); assert.equal(h.editor.getRoute().frame.home_heading_deg, undefined);
+    h.editor.captureHomeHeading(); assert.equal(h.editor.getRoute().frame.home_heading_deg, 90);
+    h.editor.acceptPose(pose({ seq: 11, time_ms: 1100, x_mm: 1700, heading_mdeg: 0 }));
+    assert.throws(() => h.editor.captureHomeHeading(), /primer punto/);
+    assert.equal(h.editor.getRoute().frame.home_heading_deg, 90);
+    assert.deepEqual(h.editor.getRoute().points, boundRoute().points);
+  } finally { h.destroy(); }
+});
+
 test("mounted zero is fresh-only, pauses X, preserves saved JSON and applies inverse edits", () => {
   const route = boundRoute(), h = editorHarness(route);
   try {

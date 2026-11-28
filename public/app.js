@@ -9,9 +9,11 @@ import { LidarTracker, LidarCommandGate, mountLidarView } from "./lidar.js";
 import { mountMappingView } from "./mapping-ui.js";
 import { RemoteCommandClient, REMOTE_OP } from "./remote-control.js";
 import { AutonomyRun, mountAutonomyView } from "./autonomy-ui.js";
+import { PursuitRun, mountPursuitControls } from "./pursuit-ui.js";
 
 const pidView = mountPidView(document.getElementById("pid-view"), { onApplyGains: applyPidGains });
-const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"));
+let pursuitRun = null, pursuitView = null;
+const waypointEditor = mountWaypointEditor(document.getElementById("waypoint-editor"), { onChange: route => pursuitRun?.setRoute(route) });
 const mappingView = mountMappingView(document.getElementById("mapping-panel"));
 function showView() {
   const selected = location.hash === "#pid" ? "pid" : location.hash === "#lidar" ? "lidar" : ["#navigation", "#sensors"].includes(location.hash) ? "navigation" : "odometry";
@@ -106,12 +108,20 @@ const autonomyView = mountAutonomyView(pidView?.autonomyContainer, { run: autono
   calibrate: () => sendRemoteConfiguration(REMOTE_OP.IMU_CALIBRATE, "Calibración aceptada: conserva el carrito inmóvil y espera el estado de la IMU."),
   zero: () => sendRemoteConfiguration(REMOTE_OP.NAV_ZERO, "Cero de posición fusionada y giro aceptado; las cuentas originales de los encoders se conservan. Espera la nueva referencia."),
   download: downloadAutonomyEvidence });
+pursuitRun = new PursuitRun(remoteClient, { clock: () => performance.now(), onChange: renderRemoteControls,
+  setIntervalImpl: setInterval, clearIntervalImpl: clearInterval, setTimeoutImpl: setTimeout, clearTimeoutImpl: clearTimeout });
+pursuitView = mountPursuitControls(waypointEditor.pursuitContainer, { run: pursuitRun,
+  captureHome: () => waypointEditor.captureHomeHeading?.() });
+pursuitRun.setRoute(waypointEditor.getRoute?.());
 
 function renderRemoteControls() {
   renderPidPresentation();
   pidView?.setRemoteState?.({ problem: remoteClient.problem({ disarmed: true }), pending: remoteClient.busy,
     allowWait: remoteClient.configurationMayWait() });
   autonomyView?.render();
+  pursuitRun?.syncContext();
+  waypointEditor.setPursuitState?.({ locked: pursuitRun?.editorLocked() || false });
+  pursuitView?.render();
   if (/^(?:ESP-NOW · USB · último estado recibido|Wi-Fi ·)/.test(status.textContent)) renderVehicleWirelessCaption();
 }
 
@@ -165,8 +175,8 @@ async function writeRemoteCommand(wire, command) {
   try { await job; } finally { remoteQueued--; }
 }
 
-document.addEventListener?.("visibilitychange", () => autonomyRun.setHidden(document.visibilityState !== "visible"));
-window.addEventListener("pagehide", () => autonomyRun.setHidden(true));
+document.addEventListener?.("visibilitychange", () => { const hidden = document.visibilityState !== "visible"; autonomyRun.setHidden(hidden); pursuitRun?.setHidden(hidden); });
+window.addEventListener("pagehide", () => { autonomyRun.setHidden(true); pursuitRun?.setHidden(true); });
 setInterval(renderRemoteControls, 100);
 
 function renderLidar() {
@@ -500,7 +510,7 @@ function setStatus(message, state = "idle") {
 function setMode(next) {
   if (next !== mode) {
     resetPidPresentation();
-    autonomyRun.disconnect(); remoteClient.setContext(null);
+    pursuitRun?.disconnect(); autonomyRun.disconnect(); remoteClient.setContext(null);
     wirelessCaptionState = null;
     clearLidar();
     diagnosticReceivedAt = null;
@@ -864,7 +874,8 @@ function snapshotCallbacks(source) {
       renderRemoteControls();
     },
     onRemoteAck(wire, ageMs) { remoteClient.acceptAck(wire, ageMs); renderRemoteControls(); },
-    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); renderVehicleWirelessCaption(); renderRemoteControls(); },
+    onAutonomy(wire, ageMs) { autonomyRun.accept(wire, ageMs); pursuitRun?.acceptNavigation(wire, ageMs); renderVehicleWirelessCaption(); renderRemoteControls(); },
+    onPath(wire, ageMs) { pursuitRun?.acceptPath(wire, ageMs); renderRemoteControls(); },
     onSnapshot(snapshot, reset, timing = {}) {
       if (reset) {
         mappingView.disconnect();
@@ -905,7 +916,7 @@ function snapshotCallbacks(source) {
       diagnosticTransport = value; renderDiagnostics();
     },
     onReset() {
-      autonomyRun.disconnect(); remoteClient.setContext(null);
+      pursuitRun?.disconnect(); autonomyRun.disconnect(); remoteClient.setContext(null);
       mappingView.disconnect();
       resetLocalReferences(); lastWheelSnapshot = null; clearReadings(); clearSensors();
       waypointEditor.clearPosePresentation?.(); renderOdometry();
@@ -966,7 +977,7 @@ async function connectSerial() {
       endState = error.name === "NotFoundError" ? "idle" : "error";
     }
   } finally {
-    autonomyRun.disconnect(); remoteClient.setContext(null);
+    pursuitRun?.disconnect(); autonomyRun.disconnect(); remoteClient.setContext(null);
     serialPort = null; ++serialConnectionToken;
     await lidarWrites.catch(() => {});
     usbBridge?.stop(); usbBridge = null;
@@ -1047,7 +1058,8 @@ wifi.addEventListener("click", () => {
 demo.addEventListener("click", startDemo);
 disconnect.addEventListener("click", async () => {
   if (reader) {
-    if (autonomyRun.active || autonomyRun.record?.state === 1) await autonomyRun.stop("Cierre USB solicitado: parada enviada; vuelve a iniciar manualmente.");
+    if (pursuitRun?.active) await pursuitRun.stop("Cierre USB solicitado: parada enviada; vuelve a iniciar manualmente.");
+    else if (autonomyRun.active || autonomyRun.record?.state === 1) await autonomyRun.stop("Cierre USB solicitado: parada enviada; vuelve a iniciar manualmente.");
     stopped = true;
     setMode("closing");
     clearTimeout(staleTimer);

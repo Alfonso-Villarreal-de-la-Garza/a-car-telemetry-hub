@@ -267,9 +267,52 @@ El JSON conserva `frame.pose_origin` cuando existe. La biblioteca y el
 borrador se guardan por navegador y origen web; exporta JSON para moverlos
 entre localhost, hub.kimi3d.com y la página directa del ESP32.
 
-Esta etapa edita y almacena rutas. La ejecución de Pure Pursuit se integrará
-con posición, rumbo y control de velocidad validados. Guardar, cargar o
-editar puntos no arma motores ni envía órdenes de movimiento.
+### Recorrido de ida y vuelta con Pure Pursuit
+
+La sección **LiDAR → Waypoints** conserva el editor y añade
+**Preparar ruta**, **Seguir ruta** y **Detener**. El recorrido usa la posición
+fusionada de encoders e IMU del STM32. El LiDAR no dirige esta prueba.
+
+1. Con una referencia de navegación válida, activa **Grabar X** y conduce
+   manualmente. El primer X guarda la posición y la orientación exacta de ese
+   checkpoint; los demás X guardan puntos de paso. Guarda o exporta la ruta.
+2. Regresa manualmente al primer punto y pulsa **B** para desarmar la marcha manual. Preparar
+   requiere estar a menos de 0.15 m del inicio y orientado hacia el primer tramo,
+   con diferencia máxima de 60°. No se pone el origen en cero automáticamente.
+3. Para rutas dibujadas o antiguas sin orientación inicial, sitúa el carro en
+   el primer punto y pulsa **Fijar orientación inicial**. Una ruta de otro
+   arranque u origen requiere la confirmación explícita **Alinear origen**;
+   esa confirmación no transforma sus coordenadas.
+4. Pulsa **Preparar ruta**. La GUI envía los puntos, velocidad, anticipación
+   y orientación inicial, espera cada confirmación y compara el checksum que
+   devuelve el STM32. La carga no mueve los motores.
+5. Mantén **RB** con la palanca centrada y A/B/X sueltos. Pulsa **Seguir ruta**
+   en la GUI o **LB** en el Xbox. El carro sigue los puntos de ida, gira,
+   recorre la ruta en sentido inverso y recupera la orientación del primer X.
+   Si la ruta ya termina a menos de 3 cm del inicio, completa esa vuelta y
+   alinea el ángulo inicial, sin repetir el recorrido en sentido inverso.
+   Soltar RB, pulsar B o **Detener** interrumpe la marcha.
+
+Los inicios desde la GUI requieren mantenerla visible y envían heartbeat
+cada 100 ms. Los inicios con LB dependen del mando y pueden continuar con
+la GUI oculta; abrir la GUI no adopta una marcha ajena. Ambos modos conservan
+las paradas del firmware por pérdida de supervisión o sensores no válidos.
+No hay reinicio automático. Cada inicio exige telemetría coincidente N1/Q1
+de menos de 600 ms; mostrar una última lectura durante cinco segundos no
+otorga permiso de movimiento.
+
+Se admiten 2–32 puntos dentro de ±3 m por eje, segmentos de al menos 1 mm y
+longitud de ida de 0.06–5 m. Los valores iniciales son 0.08 m/s y anticipación
+de 0.20 m; los rangos son 0.02–0.12 m/s y 0.10–0.50 m. El tiempo estimado
+de ida y vuelta más 20 s debe caber en el límite de 180 s. La GUI bloquea
+la edición y la captura con X durante la carga y el recorrido. Editar una
+ruta preparada la invalida localmente y solicita retirarla del carrito,
+mostrando si falta confirmar esa operación. Armar o mover manualmente también
+invalida la ruta cargada en el STM32: prepara de nuevo después de volver al inicio.
+
+Guardar, cargar, editar y conectar la GUI no arman motores. La precisión
+física del recorrido y del regreso debe comprobarse en el piso; los ensayos
+automatizados verifican el protocolo y las condiciones de ejecución.
 
 ## Firmware
 
@@ -290,5 +333,5 @@ Para desarrollo, usar `npm run dev`. Para publicar, ejecutar
 `npx wrangler login` y `npm run deploy`.
 
 El Worker y el dominio están definidos en `wrangler.jsonc`.
-El manejo manual corresponde al Xbox. La GUI añade únicamente el recorrido
-autónomo limitado de un metro con supervisión, parada y configuración explícitas.
+El manejo manual corresponde al Xbox. La GUI conserva la prueba de un metro
+y añade el recorrido de ida y vuelta con supervisión y configuración explícitas.

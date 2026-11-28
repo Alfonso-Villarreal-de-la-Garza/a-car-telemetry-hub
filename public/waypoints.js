@@ -75,7 +75,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   // Display history is separate from fresh measurements/X capture. Only the
   // explicit bounded local-view reset API may zero a displayed raw baseline.
   let posePresentation = null;
-  let alignPending = false, viewReference = null;
+  let alignPending = false, viewReference = null, pursuitLocked = false;
   const listeners = [], urls = new Set(), timers = new Set();
   const number = new Intl.NumberFormat("es-MX", { maximumFractionDigits: 2 });
   const element = (tag, attributes = {}, text) => {
@@ -145,7 +145,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   const cursor = element("span", { id: "wp-cursor" }, "X → · Y ↑ · metros");
   const status = element("span", { id: "wp-status", role: "status", "aria-live": "polite" });
   const poseCaption = element("span", { id: "wp-pose", class: "waypoint-pose" }, "Sin posición válida del carrito · X no graba");
-  footer.append(summary, cursor, poseCaption, status);
+  const pursuitContainer = element("div", { id: "wp-pursuit", class: "pursuit-controls", "aria-label": "Recorrido autónomo de ida y vuelta" });
+  footer.append(summary, cursor, poseCaption, status, pursuitContainer);
   container.classList.add("waypoint-editor");
   container.replaceChildren(storageRow, tools, canvas, selection, footer);
 
@@ -190,6 +191,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     if (history.length > 50) history.shift();
   }
   function commit(next, notice, { keepHistory = true, fromCapture = false } = {}) {
+    if (pursuitLocked) throw new Error("La ruta está bloqueada durante la carga o el recorrido autónomo; pulsa Detener antes de editar.");
     const valid = validateRoute(next, { allowDraft: true });
     const paused = !fromCapture && navigation.pause();
     if (!fromCapture) alignPending = false;
@@ -343,11 +345,12 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   }
   function renderNavigation() {
     const pose = navigation.currentPose(clock());
-    record.disabled = !pose;
+    record.disabled = pursuitLocked || !pose;
     record.textContent = navigation.recording ? "Grabando X" : "Grabar X";
     record.setAttribute("aria-pressed", String(navigation.recording));
     align.hidden = !pose || !route.points.length || (sameOrigin(pose) && !alignPending);
     align.textContent = alignPending ? "Confirmar origen" : "Alinear origen";
+    align.disabled = pursuitLocked;
     const presentation = getPosePresentation(), shown = presentation?.pose;
     const point = shown ? displayedPoint({ x: shown.x_mm / 1000, y: shown.y_mm / 1000 }) : null;
     poseCaption.textContent = shown
@@ -421,13 +424,15 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     pointSelect.value = String(selected);
     const point = route.points[selected] ? displayedPoint(route.points[selected]) : null;
     x.value = point ? String(rounded(point.x)) : ""; y.value = point ? String(rounded(point.y)) : "";
-    for (const input of [x, y, apply, remove]) input.disabled = !point;
-    earlier.disabled = !point || selected === 0;
-    later.disabled = !point || selected === route.points.length - 1;
-    undo.disabled = !history.length; clear.disabled = !route.points.length;
+    for (const input of [x, y, apply, remove]) input.disabled = pursuitLocked || !point;
+    earlier.disabled = pursuitLocked || !point || selected === 0;
+    later.disabled = pursuitLocked || !point || selected === route.points.length - 1;
+    undo.disabled = pursuitLocked || !history.length; clear.disabled = pursuitLocked || !route.points.length;
+    name.disabled = pursuitLocked; importButton.disabled = pursuitLocked;
     for (const [key, button] of Object.entries(modeButtons)) button.setAttribute("aria-pressed", String(key === mode));
     summary.textContent = `${route.points.length} puntos · ${number.format(routeLength(route))} m · edición local`;
     updateLibrary();
+    load.disabled = pursuitLocked || !routes.value;
     renderNavigation();
   }
   function resize() {
@@ -470,10 +475,12 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   function consumeCapture(result) {
     if (result.kind === "point") {
       try {
+        if (pursuitLocked) { navigation.pause(); return; }
         if (gesture?.kind === "point" || !sameOrigin(navigation.currentPose(clock()))) {
           pausedNavigation("Grabación X pausada: termina la edición y confirma el origen."); return;
         }
         const next = addPoint(route, result.point); selected = next.points.length - 1;
+        if (selected === 0) next.frame.home_heading_deg = result.event.heading_mdeg / 1000;
         commit(next, `X guardó el punto ${selected + 1} en la posición del carrito.`, { fromCapture: true });
       } catch (error) { message(`X no añadió un punto: ${error.message}`, true); }
     } else if (result.kind === "rejected") message(`X no añadió un punto: ${result.message}.`, true);
@@ -517,6 +524,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   }
   for (const [key, result] of Object.entries(modeButtons)) listen(result, "click", () => changeMode(key));
   listen(record, "click", () => attempt(() => {
+    if (pursuitLocked) throw new Error("Detén el recorrido autónomo antes de grabar puntos con X.");
     if (navigation.recording) { navigation.pause(); renderNavigation(); message("Grabación X desactivada."); return; }
     const pose = navigation.currentPose(clock());
     if (!pose) throw new Error("Se necesita posición y geometría vigentes del carrito para grabar X.");
@@ -530,6 +538,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     message(storageIssue || "Grabación activa: espera la siguiente muestra y pulsa X para guardar la posición del carrito, no la del cursor.", Boolean(storageIssue));
   }));
   listen(align, "click", () => attempt(() => {
+    if (pursuitLocked) throw new Error("Detén el recorrido antes de cambiar el origen de la ruta.");
     const pose = navigation.currentPose(clock());
     if (!pose) throw new Error("Espera una posición vigente antes de alinear el origen.");
     if (!alignPending) {
@@ -547,7 +556,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   for (const input of [x, y]) listen(input, "input", () => {
     if (navigation.pause()) { renderNavigation(); message("Grabación X pausada para editar coordenadas."); }
   });
-  listen(routes, "change", () => { load.disabled = !routes.value; });
+  listen(routes, "change", () => { load.disabled = pursuitLocked || !routes.value; });
   listen(save, "click", () => attempt(() => {
     const next = withName(false), index = library.findIndex(item => item.name === next.name);
     if (index < 0 && library.length >= MAX_SAVED_ROUTES) throw new Error("La biblioteca admite 32 rutas. Exporta una copia antes de reemplazar una ruta existente.");
@@ -616,6 +625,8 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
     const node = event.target.closest?.("[data-index]"), index = node ? Number(node.getAttribute("data-index")) : -1;
     if (mode === "pan" || event.button === 1 || event.shiftKey) {
       gesture = { kind: "pan", pointer: event.pointerId, clientX: event.clientX, clientY: event.clientY, view: { ...view } };
+    } else if (pursuitLocked) {
+      message("Ruta bloqueada durante la carga o el recorrido; puedes desplazar y ampliar el mapa."); return;
     } else if (index >= 0) {
       select(index);
       if (mode === "delete") { attempt(deleteSelected); return; }
@@ -642,6 +653,7 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
       const next = movePoint(route, gesture.index, viewToRaw(point, viewReference));
       if (!gesture.changed) { remember(); gesture.changed = true; revision++; }
       route = next; selected = gesture.index; render();
+      onChange(validateRoute(route, { allowDraft: true }));
     });
   });
   function endGesture(event, cancel = false) {
@@ -679,6 +691,23 @@ export function mountWaypointEditor(container, { storage, onChange = () => {}, c
   }, 100);
   return {
     resize,
+    pursuitContainer,
+    captureHomeHeading() {
+      if (pursuitLocked) throw new Error("Detén el recorrido antes de fijar la orientación inicial.");
+      const pose = navigation.currentPose(clock()), first = route.points[0];
+      if (!pose || !first || !sameOrigin(pose)) throw new Error("Espera una posición vigente y confirma el origen de la ruta.");
+      if (Math.hypot(first.x - pose.x_mm / 1000, first.y - pose.y_mm / 1000) > .15)
+        throw new Error("Coloca el carrito en el primer punto para registrar su orientación de regreso.");
+      commit({ ...route, frame: { ...route.frame, home_heading_deg: pose.heading_mdeg / 1000 } }, "Orientación inicial registrada; la ruta regresará a este punto y ángulo.");
+    },
+    setPursuitState({ locked = false } = {}) {
+      const next = Boolean(locked); if (next === pursuitLocked) return;
+      if (next) {
+        navigation.pause(); alignPending = false;
+        if (gesture?.kind === "point") endGesture({ pointerId: gesture.pointer }, true);
+      }
+      pursuitLocked = next; render();
+    },
     getRoute: () => validateRoute(route, { allowDraft: true }),
     getCurrentRawPose: () => navigation.currentPose(clock()),
     getPosePresentation,

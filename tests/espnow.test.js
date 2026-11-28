@@ -98,16 +98,18 @@ test("ESP-NOW remote context precedes bounded ACK/N1 callbacks, whose ages and s
   const seen = [];
   const bridge = startEspNowTelemetry({ clock: () => now, setTimeoutImpl: () => 1, clearTimeoutImpl() {},
     onRemoteContext(value, timing) { seen.push(["context", value.session, value.boot.stm_boot_id, timing.ageMs, timing.receivedAt]); },
-    onRemoteAck(value, age) { seen.push(["ack", value, age]); }, onAutonomy(value, age) { seen.push(["autonomy", value, age]); } });
+    onRemoteAck(value, age) { seen.push(["ack", value, age]); }, onAutonomy(value, age) { seen.push(["autonomy", value, age]); },
+    onPath(value, age) { seen.push(["path", value, age]); } });
   const ack = remoteWire("A1,7,1,1,0,91,0").trim(), autonomy = remoteWire("N1,91,1,1,1000,0,0,63,0,0,0,1000,0,0,0,0,0,1000").trim();
-  const value = snapshot({ remote_ack: { wire: ack, age_ms: 10 }, navigation: { autonomy: { wire: autonomy, age_ms: 20 } } });
+  const path = remoteWire("Q1,91,1,1,1000,0,0,0,0,0,0,0,0,0,0,0,0,0,0").trim();
+  const value = snapshot({ remote_ack: { wire: ack, age_ms: 10 }, navigation: { autonomy: { wire: autonomy, age_ms: 20 } }, path: { wire: path, age_ms: 30 } });
   assert.equal(bridge.acceptLine(wire(value)).kind, "fresh");
-  assert.deepEqual(seen, [["context",42,91,150,100],["ack",ack,60],["autonomy",autonomy,70]]);
-  now = 300; assert.equal(bridge.acceptLine(wire(value)).kind, "same"); assert.equal(seen.length, 3);
+  assert.deepEqual(seen, [["context",42,91,150,100],["ack",ack,60],["autonomy",autonomy,70],["path",path,80]]);
+  now = 300; assert.equal(bridge.acceptLine(wire(value)).kind, "same"); assert.equal(seen.length, 4);
   bridge.acceptLine(wire(snapshot({ sequence: 8, remote_ack: { wire: "x".repeat(161), age_ms: 0 }, navigation: { autonomy: { wire: autonomy, age_ms: -1 } } })));
-  assert.equal(seen.length, 4); assert.equal(seen.at(-1)[0], "context");
+  assert.equal(seen.length, 5); assert.equal(seen.at(-1)[0], "context");
   bridge.acceptLine(wire(snapshot({ sequence: 9, age_ms: 1000, remote_ack: null, navigation: { autonomy: null } })));
-  assert.equal(seen.length, 4, "expired wheel snapshot cannot become a command context"); bridge.stop();
+  assert.equal(seen.length, 5, "expired wheel snapshot cannot become a command context"); bridge.stop();
 });
 
 test("duplicate, malformed, old and stale packets cannot renew any callbacks or deadlines", () => {

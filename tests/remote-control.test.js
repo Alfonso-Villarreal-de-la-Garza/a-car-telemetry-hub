@@ -292,7 +292,7 @@ test("queued configuration aborts on changed session, disconnection, invalid fee
 });
 
 test("only configuration operations may wait and other missing safety gates cannot queue", async () => {
-  for (const op of [REMOTE_OP.START, REMOTE_OP.STOP, REMOTE_OP.HEARTBEAT, 0, 7, undefined]) {
+  for (const op of [REMOTE_OP.START, REMOTE_OP.STOP, REMOTE_OP.HEARTBEAT, REMOTE_OP.PATH_START, REMOTE_OP.PATH_INVALIDATE, 0, 14, undefined]) {
     const h = harness(); h.advance(600);
     await assert.rejects(h.client.requestConfiguration(op), /configuración/);
     assert.equal(h.client.busy, false); assert.equal(h.writes.length, 0);

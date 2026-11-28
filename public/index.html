@@ -233,6 +233,9 @@
     .waypoint-selection select { max-width: 7rem; }
     .waypoint-footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .12rem .45rem; font-size: .68rem; color: var(--muted); line-height: 1.25; }
     .waypoint-footer [role="status"] { grid-column: 1 / -1; }
+    .pursuit-controls { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; min-width: 0; padding-top: .25rem; border-top: 1px solid var(--border); }
+    .pursuit-controls input[type="number"] { width: 3.6rem; }
+    .pursuit-controls > [role="status"] { flex: 1 1 12rem; font-size: .66rem; color: var(--accent); overflow-wrap: anywhere; }
     .waypoint-pose { grid-column: 1 / -1; }
     .waypoint-footer [data-state="error"] { color: #a22222; }
     @media (min-width: 850px) and (min-height: 550px) {

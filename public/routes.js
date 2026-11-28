@@ -58,6 +58,12 @@ export function validateRoute(value, { allowDraft = false } = {}) {
     }
     reference.pose_origin = { boot_id: origin.boot_id, frame_seq: origin.frame_seq };
   }
+  if (value.frame.home_heading_deg !== undefined) {
+    const heading = value.frame.home_heading_deg;
+    if (typeof heading !== "number" || !Number.isFinite(heading) || Math.abs(heading) > 180)
+      throw new Error("La orientación de regreso debe estar entre −180 y 180 grados.");
+    reference.home_heading_deg = Object.is(heading, -0) ? 0 : heading;
+  }
   return { schema: ROUTE_SCHEMA, version: ROUTE_VERSION, name: routeName(value.name), frame: reference, points };
 }
 

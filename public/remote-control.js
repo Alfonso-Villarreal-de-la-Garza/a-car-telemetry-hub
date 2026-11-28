@@ -1,4 +1,7 @@
-export const REMOTE_OP = Object.freeze({ PID: 1, START: 2, STOP: 3, HEARTBEAT: 4, IMU_CALIBRATE: 5, NAV_ZERO: 6 });
+export const REMOTE_OP = Object.freeze({ PID: 1, START: 2, STOP: 3, HEARTBEAT: 4, IMU_CALIBRATE: 5, NAV_ZERO: 6,
+  PATH_BEGIN: 7, PATH_POINT: 8, PATH_CONFIG: 9, PATH_COMMIT: 10, PATH_START: 11, PATH_HOME: 12, PATH_INVALIDATE: 13 });
+const configurationOps = [1, 5, 6, 7, 8, 9, 10, 12];
+const startsMotion = op => op === REMOTE_OP.START || op === REMOTE_OP.PATH_START;
 export const REMOTE_MAX_AGE_MS = 600;
 export const REMOTE_GAIN_MIN = 0;
 export const REMOTE_GAIN_MAX = 10;
@@ -60,24 +63,38 @@ export function bitsFloat32(value) {
 export function encodeRemoteCommand(value) {
   const fields = [value.clientSession, value.request, value.carSession, value.bootId, value.telemetrySequence,
     value.op, value.wheel ?? 0, value.a ?? 0, value.b ?? 0, value.c ?? 0];
-  if (!fields.every(uint32) || fields.slice(0, 4).some(number => number === 0) || ![1, 2, 3, 4, 5, 6].includes(value.op) ||
+  if (!fields.every(uint32) || fields.slice(0, 4).some(number => number === 0) || value.op < 1 || value.op > 13 ||
       fields[6] > 3 || (value.op !== REMOTE_OP.PID && fields[6] !== 0)) throw new TypeError("Comando remoto no válido.");
+  const [a, b, c] = fields.slice(7);
+  const validPath = value.op === 7 ? a >= 2 && a <= 32 && b > 0 && c > 0
+    : value.op === 8 ? a <= 6000 && b <= 6000 && c <= 31
+    : value.op === 9 ? a >= 20 && a <= 120 && b >= 100 && b <= 500 && c > 0
+    : value.op === 10 ? a > 0 && b >= 2 && b <= 32
+    : value.op === 11 ? a > 0 && b > 0 && c === 0
+    : value.op === 12 ? a <= 360000 && b > 0 && c === 0
+    : value.op === 13 ? a === 0 && b === 0 && c === 0 : true;
+  if (!validPath) throw new RangeError("Parámetros de ruta fuera de los límites del STM32.");
   const line = remoteWire(`C1,${fields.join(",")}`);
   if (line.length > 192) throw new RangeError("Comando remoto demasiado largo.");
   return line;
 }
 export function parseRemoteAck(line) {
   const value = decodeRemoteWire(line, "A1", 6, 160);
-  if (!value || !value.every(uint32) || !value[0] || !value[1] || value[2] < 1 || value[2] > 6) return null;
+  if (!value || !value.every(uint32) || !value[0] || !value[1] || value[2] < 1 || value[2] > 13) return null;
   const [clientSession, request, op, status, bootId, detail] = value;
   return { clientSession, request, op, status, bootId, detail };
 }
-export function remoteContextProblem(context, now, { disarmed = false } = {}) {
+export function remoteIdentityProblem(context, now) {
   if (!context || context.source !== "espnow" || context.connected !== true) return "Conecta el receptor ESP-NOW por USB.";
   if (![context.carSession, context.bootId].every(value => uint32(value) && value !== 0) || !uint32(context.telemetrySequence))
     return "Espera la identificación del carrito y del STM32.";
   const age = context.ageMs + now - context.receivedAt;
   if (!Number.isFinite(now) || !Number.isFinite(age) || age < 0 || age >= REMOTE_MAX_AGE_MS) return "Espera telemetría nueva de menos de 600 ms.";
+  return null;
+}
+export function remoteContextProblem(context, now, { disarmed = false } = {}) {
+  const identityProblem = remoteIdentityProblem(context, now);
+  if (identityProblem) return identityProblem;
   const control = context.control;
   if (!control || control.faults !== 0 || control.valid !== 15) return "Espera las cuatro ruedas válidas y sin fallas.";
   if (disarmed && (control.state !== 0 || !wheelNames.every(wheel => Math.abs(control.readings?.[wheel]?.rpm ?? Infinity) <= 2 && control.readings[wheel].dutyMilli === 0)))
@@ -131,7 +148,7 @@ export class RemoteCommandClient {
       remoteContextProblem({ ...context, ageMs: 0, receivedAt: now }, now, { disarmed: true }) === null;
   }
   async requestConfiguration(op, args = {}) {
-    if (![REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.NAV_ZERO].includes(op))
+    if (!configurationOps.includes(op))
       throw new TypeError("Solo se puede esperar telemetría para una orden de configuración.");
     if (this.busy) throw new Error("Espera la confirmación de la orden anterior.");
     const problem = this.problem({ disarmed: true });
@@ -177,23 +194,25 @@ export class RemoteCommandClient {
   }
   async request(op, { wheel = 0, a = 0, b = 0, c = 0, gains = null } = {}, { track = true } = {}) {
     if (this.waitingConfiguration) {
-      if (op === REMOTE_OP.STOP) this.cancelWaitingConfiguration("Parada solicitada; configuración pendiente cancelada.");
+      if (op === REMOTE_OP.STOP || op === REMOTE_OP.PATH_INVALIDATE) this.cancelWaitingConfiguration(op === REMOTE_OP.STOP
+        ? "Parada solicitada; configuración pendiente cancelada." : "Invalidación solicitada; configuración pendiente cancelada.");
       else if (op === REMOTE_OP.HEARTBEAT && this.ownsHeartbeat())
         this.cancelWaitingConfiguration("La prueba autónoma impide cambiar la configuración.");
       else throw new Error("Espera la confirmación de la orden anterior.");
     }
     const context = this.context;
     const problem = op === REMOTE_OP.STOP ? (!context?.connected || context.source !== "espnow" ? "No hay conexión USB para enviar STOP." : null)
+      : op === REMOTE_OP.PATH_INVALIDATE ? remoteIdentityProblem(context, this.clock())
       : op === REMOTE_OP.HEARTBEAT ? (!this.ownsHeartbeat() ? "No existe una prueba propia de esta sesión para supervisar." : null)
-      : this.problem({ disarmed: [REMOTE_OP.PID, REMOTE_OP.IMU_CALIBRATE, REMOTE_OP.NAV_ZERO].includes(op) });
+      : this.problem({ disarmed: configurationOps.includes(op) });
     if (problem) throw new Error(problem);
-    if (track && this.pending.size && op !== REMOTE_OP.STOP) throw new Error("Espera la confirmación de la orden anterior.");
+    if (track && this.pending.size && op !== REMOTE_OP.STOP && op !== REMOTE_OP.PATH_INVALIDATE) throw new Error("Espera la confirmación de la orden anterior.");
     if (gains) { [a, b, c] = [gains.kp, gains.ki, gains.kd].map(float32Bits); }
     const request = this.requestNumber = (this.requestNumber + 1) >>> 0 || 1;
     const command = { clientSession: this.clientSession, request, carSession: context.carSession,
       bootId: context.bootId, telemetrySequence: context.telemetrySequence, op, wheel, a, b, c };
     const wire = encodeRemoteCommand(command);
-    if (op === REMOTE_OP.START) this.heartbeatBinding = { carSession: context.carSession, bootId: context.bootId, request };
+    if (startsMotion(op)) this.heartbeatBinding = { carSession: context.carSession, bootId: context.bootId, request, op };
     if (op === REMOTE_OP.STOP) this.releaseHeartbeat();
     let promise, entry;
     if (track) {
@@ -209,13 +228,13 @@ export class RemoteCommandClient {
     }
     this.onChange();
     try { await this.write(wire, { ...command, sentAt: this.clock() }); }
-    catch (error) { if (op === REMOTE_OP.START) this.releaseHeartbeat(); if (track) this.finish(request, error); else throw error; }
+    catch (error) { if (startsMotion(op)) this.releaseHeartbeat(); if (track) this.finish(request, error); else throw error; }
     return track ? promise : { sent: true, request };
   }
   finish(request, error = null) {
     const entry = this.pending.get(request); if (!entry) return;
     this.pending.delete(request); this.clearTimeout(entry.timer);
-    if (error && entry.command.op === REMOTE_OP.START && this.heartbeatBinding?.request === request) this.releaseHeartbeat();
+    if (error && startsMotion(entry.command.op) && this.heartbeatBinding?.request === request) this.releaseHeartbeat();
     if (error) entry.reject(error); else entry.resolve({ ...entry.ack, verified: Boolean(entry.gains) });
     this.onChange();
   }

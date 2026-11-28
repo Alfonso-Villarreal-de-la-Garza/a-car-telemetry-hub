@@ -10,6 +10,7 @@ import * as espNowProtocol from "../public/espnow.js";
 import * as lidarProtocol from "../public/lidar.js";
 import * as remoteProtocol from "../public/remote-control.js";
 import { AutonomyRun } from "../public/autonomy-ui.js";
+import { PursuitRun } from "../public/pursuit-ui.js";
 import { createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView } from "../public/waypoints.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
@@ -58,7 +59,8 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
   const timers = new Map();
   const setTimer = (callback, delay = 0) => { const id = nextTimer++; timers.set(id, { callback, due: clock.now + delay }); return id; };
   const dependencies = {
-    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, ...remoteProtocol, AutonomyRun,
+    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, ...remoteProtocol, AutonomyRun, PursuitRun,
+    mountPursuitControls() { return { render() {} }; },
     mountAutonomyView() { return { render() {} }; },
     createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView, directWifiUrl, wirelessManualCaption, parseWirelessSnapshot,
     mountLidarView() { return { render(view, range) { captures.lidar = { view, range }; } }; },
