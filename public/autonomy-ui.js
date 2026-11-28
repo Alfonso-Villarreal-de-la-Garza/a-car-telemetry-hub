@@ -3,7 +3,7 @@ const uint32 = value => Number.isInteger(value) && !Object.is(value, -0) && valu
 const signed32 = value => Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
 const newer = (value, previous) => value !== previous && ((value - previous) >>> 0) < 0x80000000;
 export const AUTONOMY_STATES = ["En espera", "Recorriendo 1 m", "Recorrido completado", "Detenido", "Falla"];
-export const AUTONOMY_REASONS = ["Sin incidencia", "Parada solicitada", "Configuración", "Temporización", "Encoder", "IMU", "Supervisión Xbox", "Heartbeat vencido", "Tiempo agotado", "Desviación", "Sin avance"];
+export const AUTONOMY_REASONS = ["Sin incidencia", "Parada solicitada", "Configuración", "Temporización", "Encoder", "IMU", "Supervisión de motores", "Heartbeat vencido", "Tiempo agotado", "Desviación", "Sin avance"];
 export const AUTONOMY_PRESENTATION_MS = 5000;
 const readinessChecks = [
   [2, "IMU calibrada"], [4, "IMU reciente"], [1, "Posición fusionada"],
