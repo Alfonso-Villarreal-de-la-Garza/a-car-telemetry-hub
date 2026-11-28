@@ -226,6 +226,12 @@ cambia los puntos. El panel conserva el fondo blanco y la disposición sin scrol
    interrumpen el movimiento. El cierre no depende de mantener RB ni de
    conservar visible o conectada la GUI.
 
+Antes de capturar puntos, confirma una IMU calibrada y una pose fusionada
+válida. Pulsar Menu o recibir su confirmación no demuestra que la calibración
+haya terminado: comprueba la telemetría resultante (`I1`: flags 31,
+calibración 2 y fallo 0; `P1`: válido). Si todavía aparece «IMU sin calibrar»,
+espera la calibración válida antes de enseñar la ruta.
+
 No se repite toda la ruta enseñada ni se recorre en orden inverso. El mapa
 representa los puntos enseñados en **verde** y el cierre directo mediante
 una **línea punteada**. Identifica el inicio, el último punto y la orientación
@@ -295,7 +301,7 @@ El conjunto de firmware del flujo actual es:
 | Equipo | Perfil o revisión |
 | --- | --- |
 | STM32 | `autonomous-imu`, captura de puntos y cierre autónomo a bordo. |
-| ESP32 del carrito | Revisión 28, Bluetooth del Xbox y transporte ESP-NOW. |
+| ESP32 del carrito | Revisión 29 candidata, pendiente de carga y verificación; Bluetooth del Xbox y transporte ESP-NOW. |
 | ESP32 receptor USB | Revisión 4, puente ESP-NOW hacia la GUI local. |
 
 La GUI no necesita guardar o cargar una ruta para iniciar desde el Xbox.
