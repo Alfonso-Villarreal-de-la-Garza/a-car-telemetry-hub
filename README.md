@@ -1,5 +1,11 @@
 # A-CAR telemetry hub
 
+**Candidato de circuito completo:** ESP32 33 y STM32 compatible incorporan
+traslado desde el último checkpoint al primero, vuelta automática por todos
+los puntos en orden y recuperación del ángulo inicial. Esta ampliación todavía
+requiere compilar, cargar y validar físicamente el conjunto; el ESP32 32 cargado
+anteriormente solo ejecuta regreso directo. La GUI distingue ambas revisiones.
+
 [Respaldo funcional aceptado del 25 de noviembre de 2026](docs/FUNCTIONAL_BASELINE_2026-11-25.md):
 arquitectura, inicio sin internet, referencias, pruebas, evidencia y pendientes.
 La revisión actual aceptada se usa en localhost con receptor ESP-NOW por USB;
@@ -244,8 +250,8 @@ visible como respaldo aunque su firmware esté pendiente.
 | RB mantenido + pulsar A | Habilitar manejo manual; RB es su interruptor de presencia. |
 | Palanca izquierda | Avance, reversa y giro durante el manejo manual. |
 | X, soltándolo entre pulsaciones | Guardar un punto directamente en el STM32. El primero guarda también la orientación inicial. |
-| LB, con palanca centrada, desde el último punto | Detener la marcha manual e iniciar el cierre automático hacia el primer punto. No requiere RB ni una acción de la GUI. |
-| B o una segunda pulsación de LB | Detener el cierre automático. No se reanuda por sí solo. |
+| LB, con palanca centrada, desde el último punto | Detener manual, trasladarse al primer punto y recorrer el circuito completo. Requiere ESP32 33 y STM32 compatible; no exige RB ni una acción de la GUI. |
+| B o una segunda pulsación de LB | Detener el recorrido automático. No se reanuda por sí solo. |
 | Menu mantenido 2 s | Solicitar calibración de la IMU y un nuevo cero de navegación, con el carrito quieto y la ruta vacía. |
 | View + X mantenidos aproximadamente 1 s | Vaciar la ruta con el carrito detenido y la palanca centrada; conserva la pose. |
 
@@ -256,17 +262,19 @@ visible como respaldo aunque su firmware esté pendiente.
 2. Conduce con **RB + A**. Pulsa **X** en el inicio y en cada posición que
    quieras guardar. La respuesta indica si el punto se aceptó o por qué se
    rechazó; si falla, repite la pulsación antes de mover el carrito. Registra
-   al menos dos puntos para poder solicitar el cierre.
+   al menos dos puntos para una prueba; una figura requiere al menos tres
+   puntos no colineales, sin que se imponga ese mínimo a las pruebas de banco.
 3. Termina en el **último punto guardado**, suelta la palanca al centro y
    pulsa **LB**. El programa revoca la marcha manual y espera la quietud
-   antes de iniciar el cierre. No vuelvas manualmente al primer punto.
+   antes de iniciar el traslado. No vuelvas manualmente al primer punto.
 4. El carro se orienta hacia el inicio, recorre el **tramo directo del último
-   punto al primero** y recupera la orientación guardada con el primer X.
-   El recorrido manual enseñado y este cierre forman el circuito completo.
-   El tramo de cierre debe estar libre de obstáculos: el LiDAR todavía no
+   punto al primero**. Después recorre **P1 → P2 → … → Pn → P1** y solo al
+   terminar recupera la orientación guardada con el primer X. La GUI distingue
+   el traslado inicial y el circuito; el índice de tramo incluye el cierre.
+   Todos los tramos deben estar libres de obstáculos: el LiDAR todavía no
    interviene en esta navegación.
 5. **B**, otra pulsación de **LB**, mover la palanca o perder la supervisión del mando
-   interrumpen el movimiento. El cierre no depende de mantener RB ni de
+   interrumpen el movimiento. El circuito no depende de mantener RB ni de
    conservar visible o conectada la GUI.
 
 Antes de capturar puntos, confirma una IMU calibrada y una pose fusionada
@@ -281,10 +289,11 @@ Un botón mantenido puede seguir pulsado mientras esa edad aumenta. La
 revisión 30 candidata separa ambos criterios para gestos y supervisión
 autónoma, y todavía requiere comprobarlos físicamente.
 
-No se repite toda la ruta enseñada ni se recorre en orden inverso. El mapa
-representa los puntos enseñados en **verde** y el cierre directo mediante
-una **línea punteada**. Identifica el inicio, el último punto y la orientación
-inicial. El cierre es virtual: no añade un punto 33 a la lista.
+El candidato recorre todos los puntos en orden de captura, sin invertir la
+polilínea ni saltar a otro tramo en un cruce. El mapa representa esa secuencia
+en **verde**, con flechas; la **línea punteada** N→1 se utiliza en el traslado
+inicial y en el cierre final. Identifica inicio, último punto y orientación
+inicial. El conector es virtual: no añade un punto 33 a la lista.
 
 La pose fusionada usa los cuatro encoders y el giroscopio Bosch BMI088.
 Se conservan las medidas del equipo: llantas de 68 mm, separación de 200 mm
@@ -297,7 +306,11 @@ estimada no compensa por sí sola el deslizamiento ni la deriva del giroscopio.
 ### Ruta autoritativa y reconexión
 
 El perfil ampliado conserva hasta **32 puntos en RAM**, con coordenadas limitadas
-a ±100 metros por eje y 200 m enseñados; LB limita el cierre directo a 100 m.
+a ±100 metros por eje y 200 m enseñados; el conector último→primero conserva
+su límite de 100 m. La distancia ejecutada es `L_enseñada + 2*L_conector`,
+hasta 400 m; este es un techo de telemetría, no un aumento de coordenadas,
+cantidad de puntos o permisos. El presupuesto usa la distancia completa y
+conserva el máximo de 1800 s. El seguidor y la supervisión deciden la admisión.
 El conjunto anterior seguía limitado a ±3 m y 5 m enseñados y necesita una
 actualización para usar el nuevo alcance. La ruta no pertenece a una
 pestaña ni al ESP32: conducir, detenerse o reconectar el ESP32 o la GUI no la
@@ -351,8 +364,8 @@ El conjunto de firmware del flujo actual es:
 
 | Equipo | Perfil o revisión |
 | --- | --- |
-| STM32 | `autonomous-imu`; extensión de rutas largas candidata, pendiente de carga y aceptación física. |
-| ESP32 del carrito | Revisión 31 candidata para rutas largas; la revisión 30 previa completó un cierre físico con el conjunto documentado. |
+| STM32 | `autonomous-imu`; candidato de circuito completo pendiente de compilación, carga y prueba física. La imagen previa de regreso directo sigue cargada. |
+| ESP32 del carrito | Revisión 33 candidata de circuito completo; la revisión 32 previa está cargada y su arranque fue verificado, sin prueba física del perfil 0.25 m/s. |
 | ESP32 receptor USB | Revisión 4, puente ESP-NOW hacia la GUI local. |
 
 La GUI no necesita guardar o cargar una ruta para iniciar desde el Xbox.

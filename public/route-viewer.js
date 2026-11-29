@@ -13,7 +13,7 @@ const clean = value => value === 0 ? 0 : value;
 const feedbackReasons = ["Punto guardado", "Sin posición válida", "Posición vencida; repite X antes de mover el carrito", "Posición o enlace no válido",
   "Ruta llena (32 puntos)", "Punto duplicado; mueve el carrito antes del siguiente X", "Recorrido activo; no se añaden puntos", "La referencia cambió; inicia una ruta nueva",
   "Fuera del área permitida: ±100 m por eje", "La ruta supera el límite de 200 m enseñados"];
-const closurePhases = ["Sin cierre activo", "Preparando cierre", "Alineando hacia el inicio", "Cerrando al inicio", "Recuperando ángulo inicial", "Circuito completado", "Falla", "Detenido"];
+const circuitPhases = ["Sin recorrido activo", "Siguiendo circuito", "Alineando siguiente tramo", "Traslado al primer punto", "Recuperando ángulo inicial", "Circuito completado", "Falla", "Detenido"];
 const lbResults = { 16: "enlace Xbox no vigente", 17: "sin respuesta reciente del STM32", 18: "centra la palanca y suelta Menu/View/A/B/X",
   19: "posición de navegación vencida", 20: "posición, IMU o supervisor no válidos", 21: "estado de navegación no disponible para iniciar",
   22: "sin ruta confirmada", 23: "ruta vencida en el enlace", 24: "se necesitan al menos dos puntos",
@@ -27,7 +27,7 @@ export function routeStartObservation({ route, routeFresh = false, pose = null, 
   const first = route.points_mm[0], last = route.points_mm.at(-1);
   if (Math.hypot(last[0] - first[0], last[1] - first[1]) > XBOX_ROUTE_LIMITS.closureMm)
     return "LB bloqueado: el cierre directo supera 100 m.";
-  if (navigation?.state === 1) return "Cierre Xbox en curso; este visor no modifica el movimiento.";
+  if (navigation?.state === 1) return "Recorrido Xbox en curso; este visor no modifica el movimiento.";
   if (!pose || pose.boot_id !== route.boot_id || pose.frame_seq !== route.frame_seq)
     return "LB: falta una posición reciente de la misma referencia para comprobar el inicio.";
   const distance = Math.hypot(pose.x_mm - last[0], pose.y_mm - last[1]) / 1000;
@@ -130,7 +130,7 @@ export function mountRouteViewer(container, { clock = () => performance.now(), s
   const svgNode = (tag, attrs = {}, text = "") => { const node = doc.createElementNS(NS, tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); node.textContent = text; return node; };
   const on = (node, type, fn, options) => { node.addEventListener(type, fn, options); listeners.push(() => node.removeEventListener(type, fn, options)); };
   const header = make("div", { class: "route-viewer-heading" });
-  const instruction = make("span", {}, "Xbox: X guarda · desde el último punto, centra la palanca y pulsa LB para cerrar al inicio · B o LB otra vez detienen");
+  const instruction = make("span", {}, "Xbox: X guarda · desde el último punto, centra la palanca · LB: ir al inicio y recorrer el circuito · B o LB otra vez detienen");
   const fit = make("button", { type: "button", id: "route-fit" }, "Ajustar vista");
   const plus = make("button", { type: "button", "aria-label": "Acercar vista" }, "+");
   const minus = make("button", { type: "button", "aria-label": "Alejar vista" }, "−");
@@ -221,24 +221,27 @@ export function mountRouteViewer(container, { clock = () => performance.now(), s
     const length = route ? taughtRouteLengthMm(route.points_mm) / 1000 : 0;
     const longFirmware = controlStatus?.firmwareVersion >= 31;
     text(summary, route ? `${route.count}/32 puntos confirmados · ${length.toFixed(2)}${longFirmware ? "/200" : ""} m enseñados · regreso ${route.count ? (route.home_heading_mdeg / 1000).toFixed(1) + "°" : "sin definir"} · ${state.held ? "última ruta recibida" : "ruta del carrito"}` : "Esperando la ruta completa del carrito · los respaldos locales se conservan aparte");
-    text(firmware, controlStatus?.firmwareVersion >= 32
-      ? "ESP32 32+ · requiere STM32 Xbox rápido compatible · perfil 0.25 m/s y 90 RPM; rutas ±100 m/eje."
-      : longFirmware ? "ESP32 31+ · rutas largas compatibles; perfil rápido pendiente de ESP32 32 y STM32 compatible."
-      : "Firmware pendiente de actualizar: requiere ESP32 31+ y STM32 de rutas largas; perfil rápido requiere ESP32 32.");
+    text(firmware, controlStatus?.firmwareVersion >= 33
+      ? "ESP32 33+ · requiere STM32 de circuito compatible · traslado, vuelta completa y ángulo inicial · 0.25 m/s."
+      : controlStatus?.firmwareVersion >= 32
+      ? "ESP32 32 · regreso directo; circuito completo pendiente de ESP32 33 y STM32 compatible."
+      : longFirmware ? "ESP32 31+ · rutas largas compatibles; circuito completo pendiente de ESP32 33 y STM32 compatible."
+      : "Firmware pendiente de actualizar: rutas largas requieren ESP32 31+; circuito completo requiere ESP32 33 y STM32 compatible.");
     const pose = lastMapPose?.pose, poseAge = lastMapPose ? Math.max(0, clock() - lastMapPose.receivedAt) : Infinity;
     const displayed = pose ? point({ x: pose.x_mm / 1000, y: pose.y_mm / 1000 }) : null;
     text(poseLabel, displayed ? `X ${displayed.x.toFixed(3)} m · Y ${displayed.y.toFixed(3)} m · ${rawHeadingToView(pose.heading_mdeg / 1000, reference).toFixed(1)}°${poseAge >= 500 || !lastMapPose.connected ? " · última posición" : ""}${route && !samePoseEpoch(route) ? " · referencia distinta de la ruta" : ""}` : "Sin posición del carrito");
     const missionFresh = mission && clock() - missionAt < 5000 && route && mission.bootId === route.boot_id && mission.frameSequence === route.frame_seq;
     const status = state.feedback ? `${state.feedback.accepted ? "X aceptado" : "X rechazado"}: ${state.feedback.message}. Confirmados ${route?.count ?? 0}/32 puntos.` : route?.count === 0
       ? "Ruta vacía en el carrito · pulsa X en el Xbox para guardar el primer punto." : "Los puntos se guardan con X en el Xbox; este mapa solo los muestra.";
-    text(feedback, `${missionFresh && mission.mode === 2 ? `${closurePhases[mission.phase]} · ${(mission.progressMm / 1000).toFixed(2)} m · ` : ""}${status}`);
+    const missionText = missionFresh && mission.mode === 2 ? `${circuitPhases[mission.phase]}${mission.phase === 1 ? ` · tramo ${mission.segment + 1}/${mission.count}` : ""} · ${(mission.progressMm / 1000).toFixed(2)} m recorridos · ${(mission.remainingMm / 1000).toFixed(2)} m restantes · ` : "";
+    text(feedback, `${missionText}${status}`);
     const nav = navigationStatus && clock() - navigationAt < 600 && route && navigationStatus.bootId === route.boot_id && navigationStatus.frameSequence === route.frame_seq ? navigationStatus : null;
     const controls = controlStatus && clock() - controlAt + controlStatus.manual.ack_age < 600 && route && controlStatus.bootId === route.boot_id && controlStatus.carSession === route.car_session ? controlStatus : null;
     const currentEpoch = route ? `${identity(route)}:${route.revision}` : null;
     if (noticeEpoch !== currentEpoch) { noticeEpoch = currentEpoch; startNotice = null; startNoticeAt = null; lastLbNotice = ""; }
     const freshPose = navigation.currentPose(clock());
     const observation = routeStartObservation({ route, routeFresh: !state.held, pose: freshPose, status: controls, navigation: nav });
-    if (!state.held && /^LB bloqueado:|^Cierre Xbox|^LB: sin bloqueos|^LB: recuperación/.test(observation)) {
+    if (!state.held && /^LB bloqueado:|^Recorrido Xbox|^LB: sin bloqueos|^LB: recuperación/.test(observation)) {
       startNotice = observation;
       startNoticeAt = Math.min(tracker.receivedAt, freshPose ? navigation.expiresAt - POSE_MAX_AGE_MS : tracker.receivedAt,
         controls ? controlAt : clock(), nav ? navigationAt : clock());
@@ -262,11 +265,21 @@ export function mountRouteViewer(container, { clock = () => performance.now(), s
       const c = mapViewToScreen({ x: view.x - view.radius, y }, view, size, XBOX_ROUTE_MAP_LIMITS), d = mapViewToScreen({ x: view.x + view.radius, y }, view, size, XBOX_ROUTE_MAP_LIMITS);
       elements.push(svgNode("line", { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: "#edf1f5" }), svgNode("line", { x1: c.x, y1: c.y, x2: d.x, y2: d.y, stroke: "#edf1f5" }));
     }
-    elements.push(svgNode("polyline", { points: points.map(p => { const pixel = mapViewToScreen(p, view, size, XBOX_ROUTE_MAP_LIMITS); return `${pixel.x},${pixel.y}`; }).join(" "), fill: "none", stroke: "#087b68", "stroke-width": 2.5 }));
+    elements.push(svgNode("polyline", { points: points.map(p => { const pixel = mapViewToScreen(p, view, size, XBOX_ROUTE_MAP_LIMITS); return `${pixel.x},${pixel.y}`; }).join(" "), fill: "none", stroke: "#087b68", "stroke-width": 2.5, "aria-label": "Circuito: puntos en orden de captura" }));
+    const direction = (a, b, from, to, color) => {
+      const length = Math.hypot(b.x - a.x, b.y - a.y); if (length < 12) return;
+      const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, angle = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+      elements.push(svgNode("path", { d: "M-5 -4 L5 0 L-5 4 Z", fill: color,
+        transform: `translate(${x} ${y}) rotate(${angle})`, "aria-label": `Sentido del circuito: ${from} → ${to}` }));
+    };
+    for (let index = 1; index < points.length; index++) direction(
+      mapViewToScreen(points[index - 1], view, size, XBOX_ROUTE_MAP_LIMITS),
+      mapViewToScreen(points[index], view, size, XBOX_ROUTE_MAP_LIMITS), index, index + 1, "#087b68");
     if (points.length > 1) {
       const first = mapViewToScreen(points[0], view, size, XBOX_ROUTE_MAP_LIMITS), last = mapViewToScreen(points.at(-1), view, size, XBOX_ROUTE_MAP_LIMITS);
       elements.push(svgNode("line", { x1: last.x, y1: last.y, x2: first.x, y2: first.y, stroke: "#8054a6", "stroke-width": 2,
-        "stroke-dasharray": "7 5", "aria-label": "Cierre automático virtual: último punto al inicio" }));
+        "stroke-dasharray": "7 5", "aria-label": "Traslado y cierre del circuito: último punto al primero" }));
+      direction(last, first, points.length, 1, "#8054a6");
       elements.push(label("Último", last.x + 10, last.y - 10));
     }
     points.forEach((p, index) => {
@@ -288,7 +301,6 @@ export function mountRouteViewer(container, { clock = () => performance.now(), s
         transform: `translate(${pixel.x} ${pixel.y}) rotate(${-yaw})`, "aria-label": "Robot: última posición estimada" }));
     }
     elements.push(label("+X / frente ↑ · +Y ←", geometry.left + 5, geometry.top + 13));
-    elements.push(label("Verde: puntos enseñados · punteado: cierre automático", geometry.left + 5, geometry.top + geometry.size - 18));
     elements.push(label("Rueda: zoom · arrastrar: desplazar la vista", geometry.left + 5, geometry.top + geometry.size - 6));
     svg.replaceChildren(...elements);
   }

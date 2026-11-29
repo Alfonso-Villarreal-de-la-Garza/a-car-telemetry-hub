@@ -60,7 +60,7 @@ test("late connection receives all32 authoritative points without replaying capt
     assert.equal(h.viewer.acceptRoute(complete, 300, { carSession: 42 }), true);
     assert.equal(h.viewer.getRouteSnapshot().count, 32); assert.match(h.get("route-summary").textContent, /32 puntos/);
     assert.equal(h.all().filter(node => node.tag === "circle").length, 32, "closing edge adds no virtual waypoint");
-    assert.equal(h.all().filter(node => node.getAttribute("aria-label")?.includes("Cierre automático virtual")).length, 1);
+    assert.equal(h.all().filter(node => node.getAttribute("aria-label")?.includes("Traslado y cierre del circuito")).length, 1);
     assert.equal(h.all().some(node => node.tag === "input" || node.tag === "select"), false);
     assert.deepEqual(h.all().filter(node => node.tag === "button").map(node => node.textContent), ["Ajustar vista", "+", "−"]);
   } finally { h.viewer.destroy(); }
@@ -264,10 +264,41 @@ test("missing or old ESP version shows a firmware warning and never claims expan
     h.viewer.acceptRoute(route()); assert.match(h.get('route-firmware').textContent, /Firmware pendiente/);
     h.viewer.acceptStatus(observedStatus({ firmwareVersion: 30 })); assert.match(h.get('route-firmware').textContent, /pendiente/); assert.doesNotMatch(h.get('route-summary').textContent, /\/200/);
     h.viewer.acceptStatus(observedStatus()); assert.match(h.get('route-firmware').textContent, /31\+/); assert.match(h.get('route-summary').textContent, /\/200/);
-    assert.match(h.get('route-firmware').textContent, /perfil rápido pendiente/);
+    assert.match(h.get('route-firmware').textContent, /circuito completo pendiente/);
     h.viewer.acceptStatus(observedStatus({ firmwareVersion: 32 }));
-    assert.match(h.get('route-firmware').textContent, /32\+/);
-    assert.match(h.get('route-firmware').textContent, /requiere STM32 Xbox rápido compatible/);
-    assert.match(h.get('route-firmware').textContent, /0\.25 m\/s y 90 RPM/);
+    assert.match(h.get('route-firmware').textContent, /ESP32 32 · regreso directo/);
+    h.viewer.acceptStatus(observedStatus({ firmwareVersion: 33 }));
+    assert.match(h.get('route-firmware').textContent, /33\+/);
+    assert.match(h.get('route-firmware').textContent, /requiere STM32 de circuito compatible/);
+    assert.match(h.get('route-firmware').textContent, /traslado, vuelta completa/);
+  } finally { h.viewer.destroy(); }
+});
+
+test("four taught points keep authoritative count while arrows describe the complete ordered circuit", () => {
+  const h = harness();
+  try {
+    h.viewer.acceptRoute(route({ count: 4, points_mm: [[0, 0], [1000, 0], [1000, 1000], [0, 1000]] }));
+    assert.equal(h.viewer.getRouteSnapshot().count, 4);
+    assert.equal(h.all().filter(n => n.tag === 'circle').length, 4, 'closing edge does not synthesize a fifth capture');
+    const arrows = h.all().map(n => n.getAttribute('aria-label')).filter(label => label?.startsWith('Sentido del circuito:'));
+    assert.deepEqual(arrows, ['Sentido del circuito: 1 → 2', 'Sentido del circuito: 2 → 3', 'Sentido del circuito: 3 → 4', 'Sentido del circuito: 4 → 1']);
+    assert.ok(h.all().some(n => /LB: ir al inicio y recorrer el circuito/.test(n.textContent)));
+    assert.equal(h.all().some(n => n.tag === 'text' && /Traslado:.*Circuito:/.test(n.textContent)), false, 'SVG legend must not obscure checkpoints');
+    assert.deepEqual(h.all().filter(n => n.tag === 'button').map(n => n.textContent), ['Ajustar vista', '+', '−']);
+  } finally { h.viewer.destroy(); }
+});
+
+test("mission display separates entry transfer from the ordered circuit and accepts full400m totals", () => {
+  const h = harness();
+  const wire = (phase, segment, progressMm, remainingMm) => remoteWire(`Q1,91,1,12,1200,2,3,4,${segment},0,0,0,${progressMm},${remainingMm},0,123,2,${phase},15000`);
+  try {
+    h.viewer.acceptRoute(route({ count: 4, points_mm: [[0, 0], [1000, 0], [1000, 1000], [0, 1000]] }));
+    h.viewer.acceptPath(wire(3, 3, 1000, 399000));
+    assert.match(h.get('route-feedback').textContent, /Traslado al primer punto · 1\.00 m recorridos · 399\.00 m restantes/);
+    assert.doesNotMatch(h.get('route-feedback').textContent, /tramo 4\/4/);
+    h.viewer.acceptPath(wire(1, 2, 250000, 150000));
+    assert.match(h.get('route-feedback').textContent, /Siguiendo circuito · tramo 3\/4 · 250\.00 m recorridos/);
+    h.viewer.acceptPath(wire(4, 3, 400000, 0));
+    assert.match(h.get('route-feedback').textContent, /Recuperando ángulo inicial/);
   } finally { h.viewer.destroy(); }
 });

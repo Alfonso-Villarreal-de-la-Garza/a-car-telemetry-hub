@@ -374,8 +374,8 @@ test("observing an Xbox mission never sends GUI heartbeat or STOP on hide/discon
 });
 
 
-test("N1 long-route telemetry permits200m signed metrics while rejecting incoherent bounds", () => {
-  const accepted = parseAutonomyFrame(n1({ xMm: 1000000000, yMm: -1000000000, goalMm: 200000, progressMm: -200000, lateralMm: 200000, remainingMm: 200000 }));
-  assert.equal(accepted.goalMm, 200000); assert.equal(accepted.progressMm, -200000);
-  for (const changes of [{goalMm:200001},{progressMm:-200001},{lateralMm:200001},{remainingMm:200001},{xMm:1000000001}]) assert.equal(parseAutonomyFrame(n1(changes)), null);
+test("N1 mission telemetry permits400m signed metrics while rejecting incoherent bounds", () => {
+  const accepted = parseAutonomyFrame(n1({ xMm: 1000000000, yMm: -1000000000, goalMm: 400000, progressMm: -400000, lateralMm: 400000, remainingMm: 400000 }));
+  assert.equal(accepted.goalMm, 400000); assert.equal(accepted.progressMm, -400000);
+  for (const changes of [{goalMm:400001},{progressMm:-400001},{lateralMm:400001},{remainingMm:400001},{xMm:1000000001}]) assert.equal(parseAutonomyFrame(n1(changes)), null);
 });

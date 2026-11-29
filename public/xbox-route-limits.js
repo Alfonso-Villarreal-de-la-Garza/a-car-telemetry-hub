@@ -1,5 +1,5 @@
 // Production Xbox route contract; legacy bench/editor limits stay separate.
-export const XBOX_ROUTE_LIMITS = Object.freeze({ coordinateMm: 100000, taughtMm: 200000, closureMm: 100000, points: 32, metricMm: 200000 });
+export const XBOX_ROUTE_LIMITS = Object.freeze({ coordinateMm: 100000, taughtMm: 200000, closureMm: 100000, points: 32, metricMm: 400000 });
 export const XBOX_ROUTE_MAP_LIMITS = Object.freeze({ minRadius: .25, maxRadius: 200, maxCenter: 250 });
 // N1 is observational and has no policy/owner field. Legacy command bounds
 // stay independent, including PATH_CFG's 120 mm/s maximum.

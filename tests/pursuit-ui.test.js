@@ -88,7 +88,7 @@ test("actual uploaded geometry is bounded without truncation and round-trip dura
 test("Q1 validates exact 18-field contract, CRC, signed coordinates, phases, and owner", () => {
   assert.equal(parsePathFrame(q1({ targetXmm: -3000, homeHeadingMdeg: -180000, phase: 7, owner: 2 })).phase, 7);
   for (const changes of [{ bootId: 0 }, { frameSequence: 0 }, { count: 33 }, { phase: 8 }, { owner: 3 }, { targetYmm: 100001 },
-    { progressMm: 200001 }, { goalDistanceMm: 200001 }, { checksum: 4294967296 }, { homeHeadingMdeg: 180001 }]) assert.equal(parsePathFrame(q1(changes)), null);
+    { progressMm: 400001 }, { goalDistanceMm: 400001 }, { checksum: 4294967296 }, { homeHeadingMdeg: 180001 }]) assert.equal(parsePathFrame(q1(changes)), null);
   assert.equal(parsePathFrame(q1().replace(/.$/m, "Z")), null);
   assert.equal(parsePathFrame(remoteWire("Q1,42,1,1,1000,0,0,0,0,0,0,0,0,0,0,0,0")), null);
 });
@@ -230,8 +230,8 @@ test("lost START ACK still sends STOP and a source disconnect clears prepared st
 });
 
 
-test("Q1 production parser accepts100m targets and200m metrics without widening legacy bench preparation", () => {
-  const value = parsePathFrame(q1({targetXmm:100000,targetYmm:-100000,progressMm:200000,remainingMm:200000,goalDistanceMm:200000}));
-  assert.equal(value.targetXmm,100000); assert.equal(value.progressMm,200000);
-  for (const changes of [{targetXmm:100001},{targetYmm:-100001},{progressMm:200001},{remainingMm:200001},{goalDistanceMm:200001}]) assert.equal(parsePathFrame(q1(changes)),null);
+test("Q1 production parser accepts100m targets and400m mission metrics without widening legacy bench preparation", () => {
+  const value = parsePathFrame(q1({targetXmm:100000,targetYmm:-100000,progressMm:400000,remainingMm:400000,goalDistanceMm:400000}));
+  assert.equal(value.targetXmm,100000); assert.equal(value.progressMm,400000);
+  for (const changes of [{targetXmm:100001},{targetYmm:-100001},{progressMm:400001},{remainingMm:400001},{goalDistanceMm:400001}]) assert.equal(parsePathFrame(q1(changes)),null);
 });
