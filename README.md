@@ -1,10 +1,10 @@
 # A-CAR telemetry hub
 
-**Candidato de circuito completo:** ESP32 33 y STM32 compatible incorporan
+**Circuito completo cargado:** ESP32 33 y STM32 compatible incorporan
 traslado desde el último checkpoint al primero, vuelta automática por todos
-los puntos en orden y recuperación del ángulo inicial. Esta ampliación todavía
-requiere compilar, cargar y validar físicamente el conjunto; el ESP32 32 cargado
-anteriormente solo ejecuta regreso directo. La GUI distingue ambas revisiones.
+los puntos en orden y recuperación del ángulo inicial. Compilación, carga y
+arranque detenido están verificados; falta validar físicamente la figura.
+El ESP32 32 anterior solo ejecutaba regreso directo. La GUI distingue ambas revisiones.
 
 [Respaldo funcional aceptado del 25 de noviembre de 2026](docs/FUNCTIONAL_BASELINE_2026-11-25.md):
 arquitectura, inicio sin internet, referencias, pruebas, evidencia y pendientes.
@@ -364,8 +364,8 @@ El conjunto de firmware del flujo actual es:
 
 | Equipo | Perfil o revisión |
 | --- | --- |
-| STM32 | `autonomous-imu`; candidato de circuito completo pendiente de compilación, carga y prueba física. La imagen previa de regreso directo sigue cargada. |
-| ESP32 del carrito | Revisión 33 candidata de circuito completo; la revisión 32 previa está cargada y su arranque fue verificado, sin prueba física del perfil 0.25 m/s. |
+| STM32 | `autonomous-imu`, circuito completo cargado y arranque detenido verificado; figura física pendiente. |
+| ESP32 del carrito | Revisión 33 cargada y arranque verificado; transporte ESP-NOW, traslado inicial y vuelta completa. |
 | ESP32 receptor USB | Revisión 4, puente ESP-NOW hacia la GUI local. |
 
 La GUI no necesita guardar o cargar una ruta para iniciar desde el Xbox.
