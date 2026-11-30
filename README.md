@@ -8,9 +8,16 @@ y protecciones. La carga y el arranque desarmado están verificados, pero
 los primeros intentos LB se detuvieron durante la alineación por un conflicto
 `DIAGNOSTIC_LIMIT` en el despacho STM32. La corrección r3 distingue el propietario
 autónomo Xbox del diagnóstico USB y aplica el límite real de giro. Ya pasó
-62 suites portables y 325 pruebas GUI, fue cargada y verificada en reposo;
-su repetición física sigue pendiente. No se ha demostrado
-velocidad física al 80 % ni precisión de la prueba larga.
+62 suites portables y 325 pruebas GUI, fue cargada y verificada en reposo.
+El 29 de noviembre el equipo confirmó que una figura nueva corta de cuatro
+puntos terminó, con aproximadamente 1–2 pulgadas (2.54–5.08 cm) de desfase
+físico final; no especificó el ángulo físico. Las ventanas pasivas `RUNNING`
+y `COMPLETE` son parciales, con intervalos sin datos, y solo un checkpoint
+tiene testigo telemétrico. No demuestran todos los puntos ni velocidad
+física al 80 % o precisión de ruta larga. La captura continua fiable en la
+GUI sigue pendiente: el primer intento del día, cancelado con B ante un
+obstáculo, no se capturó porque el panel estaba desconectado. Ese intento
+se mantiene separado de la figura nueva completada.
 
 El circuito anterior de 0.25 m/s sí completó físicamente la figura de cinco
 puntos y recuperó el ángulo inicial; el equipo informó aproximadamente una
