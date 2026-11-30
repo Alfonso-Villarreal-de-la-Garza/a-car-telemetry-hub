@@ -102,6 +102,19 @@ test('LiDAR displacement is shown without wheel pose and remains independent of 
   } finally { h.destroy(); }
 });
 
+test('L2 view counts midpoint half-duration once and duplicates cannot refresh that age', () => {
+  const h = harness();
+  try {
+    const timed = { ...scan(), duration_ms: 100 };
+    h.time(100); h.view.acceptScan(timed, 100, { ageMs: 20 });
+    assert.equal(h.view.getLidarEstimate(100).ageMs, 70);
+    assert.equal(h.get('map-lidar-position').dataset.ageMs, '70');
+    h.time(200); h.view.acceptScan(timed, 200, { ageMs: 20 });
+    assert.equal(h.view.getLidarEstimate(200).ageMs, 170);
+    assert.equal(h.get('map-x').textContent, '—', 'No P1 pose is invented from the scan midpoint');
+  } finally { h.destroy(); }
+});
+
 test('duplicate scans cannot renew five-second hold and rejected reset is reported', () => {
   const h = harness();
   try {

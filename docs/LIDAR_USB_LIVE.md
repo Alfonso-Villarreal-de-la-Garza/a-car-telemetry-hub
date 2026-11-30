@@ -1,5 +1,7 @@
 # LiDAR en vivo por USB · ensayo del 26 de noviembre de 2026
 
+El ensayo original de esta página corresponde a L1 y al diagnóstico con motores bloqueados. La ampliación USB L2 del 30 de noviembre aparece al final; sus límites y su estado de integración se detallan también en [Mapas y localización LiDAR](MAPAS_LIDAR.md).
+
 La ampliación de banco muestra el escaneo del RPLIDAR C1 en el panel
 **Lectura del LiDAR en vivo**, sin modificar rutas, referencias de Reset
 ni controles del vehículo. Es una ampliación posterior al respaldo
@@ -91,3 +93,19 @@ de firmware por separado.
 Esta primera conexión de puntos es **USB de banco**. El traslado de L1
 por ESP-NOW y la integración dentro del firmware normal de manejo
 requieren su propio presupuesto de ancho de banda y aceptación posterior.
+
+## Ampliación USB L2 · 30 de noviembre de 2026
+
+El candidato STM32 `autonomous-lidar`, identificado como `4DRV8874_AUTONOMOUS_LIDAR`, incorpora LiDAR en el firmware de manejo. La GUI recibe sus puntos por ST-LINK directo a 230400 baudios; **no llegan por el receptor ESP-NOW**. Iniciar exige control desarmado, cuatro ruedas quietas/válidas, salidas en cero e identidad reciente. Detener sigue permitido con esa identidad reciente aunque haya movimiento. El inicio del escaneo no habilita motores.
+
+El formato añade duración, conservando el reparto de 180 sectores en tres partes y CRC:
+
+```text
+@L2,boot,probe,seq,time_ms,duration_ms,part,3,start_bin,60,HEX*CRC16
+```
+
+El tiempo representa el punto medio entre límites de revolución observados por el procesamiento, y la duración debe estar entre 1 y 1000 ms. No hay timestamp óptico por punto. La GUI conserva la edad de la primera recepción y añade media duración conocida al utilizar la nube para estimación y mapeo. L1 mantiene su formato y su significado anteriores.
+
+En la captura real solicitada de diez segundos, el parser de producción aceptó 108 partes L2 y ensambló 36 nubes completas, con duración de 75–106 ms y 157–172 sectores con retorno. No hubo CRC inválido, partes mezcladas ni huecos de secuencia publicados. La finalización por `user_stop` dejó `stop_sent=1` y `quiet=1`; los contadores del LiDAR reportaron cero errores y overruns. Las salidas de los cuatro motores permanecieron en cero. El análisis no certifica latencia ni TTL: la captura no tiene marcas de llegada por línea.
+
+**Bloqueo pendiente:** después del encendido en frío, la IMU informa fallo 2, flags 0, calibración 0 y SDA en bajo; P1 no es válida. El flujo de puntos puede comprobarse por separado, pero el mapa no debe acumular nubes sin recuperar esa referencia. El candidato de mapeo L2 ya exige historia P1 e interpolación, sin extrapolar, y rechaza movimiento o distorsión estimada excesivos. Los detalles están en [Mapas y localización LiDAR](MAPAS_LIDAR.md). No hay todavía validación de mapa móvil físico, compensación por rayo, SLAM ni fusión de esta localización con navegación autónoma.

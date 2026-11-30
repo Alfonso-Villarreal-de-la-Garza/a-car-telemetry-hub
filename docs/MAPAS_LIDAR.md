@@ -4,6 +4,46 @@ La pestaña **LiDAR → Mapa LiDAR** permite crear, guardar y cargar una cuadrí
 
 La interfaz sigue blanca y sin scroll. Encoders e IMU conservan Navegación; Waypoints conserva el editor de rutas.
 
+## Candidato USB L2 — 30 de noviembre de 2026
+
+El perfil STM32 **`autonomous-lidar`** añade adquisición LiDAR al firmware de manejo, sin activar motores al iniciar un escaneo. La GUI lo identifica exclusivamente como `4DRV8874_AUTONOMOUS_LIDAR`. **Escanear 60 s** exige identidad reciente, control desarmado, salidas en cero y ruedas quietas; **Detener LiDAR** sigue disponible con identidad válida reciente aunque el carrito esté moviéndose. Ninguno de estos comandos arma motores.
+
+Esta ampliación funciona por **USB ST-LINK directo**, observado como COM8, a 230400 baudios. El receptor COM10 continúa sirviendo la telemetría ESP-NOW habitual, pero **todavía no transporta nubes LiDAR**. La ampliación no modifica las ganancias ni añade corrección LiDAR a Pure Pursuit.
+
+### Tiempo del escaneo y asociación con P1
+
+El formato nuevo conserva los 180 sectores y tres partes, añadiendo duración:
+
+```text
+@L2,boot,probe,seq,time_ms,duration_ms,part,3,start_bin,60,HEX*CRC16
+```
+
+`time_ms` es el punto medio calculado entre los dos límites de revolución observados por el procesamiento del STM32; `duration_ms` admite de 1 a 1000 ms. No son marcas temporales por punto ni mediciones exactas del instante óptico. Las tres partes deben compartir duración e identidad; no se mezclan con partes L1.
+
+Para acumular una nube L2, la GUI conserva hasta **dos segundos o 64 poses P1**. Interpola en el tiempo del STM32, con el arco angular más corto, y exige poses que rodeen inicio, punto medio y final de la vuelta. No extrapola ni mezcla fuente, arranque, referencia o geometría del vehículo. Un hueco entre poses mayor de 250 ms bloquea la integración.
+
+Si falta la pose posterior, se retiene solamente una nube pendiente, sustituible por otra más nueva. Su plazo conserva la primera recepción e incluye media duración conocida de la vuelta; los duplicados no lo renuevan. Una pose inválida, desconexión o cambio de referencia descarta los testigos pendientes. Poner la vista en cero también vacía la historia temporal, sin mover el mapa guardado.
+
+### Límites de movimiento y montaje
+
+L2 usa la pose interpolada del punto medio. **No compensa el movimiento de cada rayo**. Para evitar integrar una vuelta demasiado deformada, exige simultáneamente:
+
+- Recorrido estimado durante la vuelta de hasta 30 mm, contando movimientos de ida y vuelta.
+- Giro acumulado estimado de hasta 3°.
+- Distorsión estimada de hasta 50 mm, considerando la traslación y el giro respecto al punto medio, el retorno útil más lejano hasta 12 m y el desplazamiento del LiDAR respecto al carrito.
+
+El último criterio utiliza `traslación_máxima + 2 × (rango_máximo + distancia_del_montaje) × sin(giro_máximo / 2)`. Una misma rotación puede aceptarse con obstáculos cercanos y rechazarse con retornos lejanos. Al superar los límites, la GUI pide detenerse o enseñar más despacio; conserva el mapa sin insertar esa nube.
+
+Estos son límites calculados con P1 y tiempos observados, **no una garantía de precisión de 50 mm**. No corrigen deslizamiento ni movimientos que los encoders y la orientación no hayan medido. El desplazamiento y el cero angular del montaje deben medirse físicamente; marcar la casilla de confirmación no constituye calibración. Los archivos nuevos conservan la duración de la primera y última nube, los contadores L1/L2 y los límites de asociación temporal. Los mapas L1 anteriores siguen siendo compatibles; L1 conserva su tiempo de cierre y se identifica como referencia estática.
+
+### Comprobación física y bloqueo actual
+
+La captura USB real solicitada de diez segundos entregó **108 partes L2 válidas y 36 nubes completas**, sin partes incompatibles, duplicados ni huecos de secuencia publicados. Las duraciones observadas fueron de 75 a 106 ms y las nubes tuvieron de 157 a 172 sectores con retorno. El sensor informó 79 revoluciones recibidas, cero errores/overruns de su UART y parada solicitada con `quiet=1`; se publican solamente algunas vueltas. Los 62 registros de control observados mantuvieron las cuatro salidas en cero, los cuatro encoders válidos y cero fallos de motores.
+
+Esta captura confirma recepción y formato, **no precisión de distancia ni plazos de entrega del host**: el registro no contiene tiempos de llegada por línea. La cadencia de aproximadamente 4.64 nubes/s se calcula exclusivamente con los timestamps del STM32, entre la primera y última nube completa. El contador del enlace de control ya era uno y no aumentó durante la captura; no se confunde con los cero errores de la UART del LiDAR.
+
+**La IMU sigue sin estar disponible después del encendido en frío**: se observaron `flags=0`, calibración 0, fallo 2 y SDA en bajo. Por ello P1 permaneció inválida. Los puntos LiDAR pueden mostrarse independientemente, pero **crear y acumular un mapa mediante P1 permanece bloqueado** hasta recuperar el bus y calibrar. No se ha validado todavía un mapa móvil físico ni SLAM. El análisis local está en `build/lidar-mapping-20261130/live-10s-analysis.json` del repositorio de firmware.
+
 ## Localizar en un mapa cargado
 
 1. Abrir `http://127.0.0.1:8766/#lidar` en Chrome o Edge.
@@ -59,4 +99,4 @@ Ejecutar `npm test` y `npm run check` desde `telemetry_hub`. Desde la raíz, `no
 
 Los rangos físicos grabados se conservan aparte. Construir una referencia suponiendo pose estática cero comprueba consistencia del software; esa suposición no proporciona posición global medida. Sigue siendo necesaria una prueba física con mapa cargado y poses externas conocidas.
 
-La revisión se sirve en localhost, sin internet. No necesita modificar el firmware STM32. Las versiones cargadas en ESP32 y dominio no cambian al editar el panel. Los mapas físicos y capturas del entorno permanecen locales, fuera del repositorio público. El respaldo `backup-functional-2026-11-25` sigue intacto.
+La revisión se sirve en localhost, sin internet. El flujo histórico L1 utiliza el perfil diagnóstico existente; la adquisición temporal L2 requiere el perfil STM32 `autonomous-lidar` descrito arriba. Las versiones cargadas en ESP32 y dominio no cambian al editar el panel. Los mapas físicos y capturas del entorno permanecen locales, fuera del repositorio público. El respaldo `backup-functional-2026-11-25` sigue intacto.

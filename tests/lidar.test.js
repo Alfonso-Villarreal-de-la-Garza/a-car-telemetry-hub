@@ -13,6 +13,8 @@ function wire(payload) {
 const frame = (part, { boot = 42, probe = 1, seq = 1, time = 1000, distances = Array(60).fill(4000) } = {}) =>
   wire(`L1,${boot},${probe},${seq},${time},${part},3,${part * 60},60,${distances.map(value => value.toString(16).toUpperCase().padStart(4, "0")).join("")}`);
 const scan = (tracker, options = {}, now = 0) => [0, 1, 2].map(part => tracker.accept(frame(part, options), now + part * 10)).at(-1);
+const timedFrame = (part, { duration = 100, time = 1000, seq = 1, probe = 1 } = {}) =>
+  wire(`L2,42,${probe},${seq},${time},${duration},${part},3,${part * 60},60,${"0FA0".repeat(60)}`);
 
 test("L1 verifies CRC, strict 180-bin partition geometry and uint16 distances", () => {
   const line = frame(2, { distances: [0, 65535, ...Array(58).fill(4000)] });
@@ -148,4 +150,47 @@ test("normal or invalid identities revoke the control baseline and stale safe co
   gate.acceptControl(control(1600), 320); assert.equal(gate.ready(320), true);
   gate.acceptIdentity(identity(10), 400); assert.equal(gate.ready(400), false);
   gate.acceptControl(control(10), 410); assert.equal(gate.ready(410), true);
+});
+
+test("L2 preserves the midpoint and bounded observed duration without changing L1 objects", () => {
+  assert.equal(Object.hasOwn(parseLidarFrame(frame(0)), "duration_ms"), false);
+  for (const duration of [1, 101, 1000]) assert.equal(parseLidarFrame(timedFrame(0, { duration })).duration_ms, duration);
+  for (const duration of [0, -1, 1001, 4294967296]) assert.equal(parseLidarFrame(timedFrame(0, { duration })), null);
+  const tracker = new LidarTracker();
+  for (const part of [0, 1, 2]) tracker.accept(timedFrame(part, { duration: 101 }), part * 10);
+  assert.equal(tracker.view(30).scan.duration_ms, 101);
+  assert.equal(tracker.view(30).scan.time_ms, 1000);
+  assert.equal(tracker.view(30).ageMs, 30, "observer age still starts at the first USB fragment");
+  assert.equal(tracker.accept(timedFrame(0), 40).kind, "old");
+  assert.equal(tracker.view(5000).scan, null);
+});
+
+test("different L2 durations or mixed L1/L2 fragments never assemble a scan", () => {
+  for (const conflicting of [timedFrame(1, { duration: 101 }), frame(1)]) {
+    const tracker = new LidarTracker(); tracker.accept(timedFrame(0), 0);
+    assert.equal(tracker.accept(conflicting, 10).kind, "invalid");
+    assert.equal(tracker.accept(timedFrame(2), 20).kind, "old");
+    assert.equal(tracker.view(20).scan, null);
+  }
+});
+
+test("explicit autonomous LiDAR profile can stop while moving but starts only disarmed and quiet", () => {
+  const gate = new LidarCommandGate(), profile = { profile: "4DRV8874_AUTONOMOUS_LIDAR", target: "autonomous-lidar" };
+  assert.equal(gate.acceptIdentity(identity(1000, profile), 0), true);
+  assert.equal(gate.target, "autonomous-lidar");
+  gate.acceptControl(control(), 0);
+  assert.equal(gate.command("live", 0), "LIDAR LIVE\n");
+  gate.acceptIdentity(identity(1100, { ...profile, output_enabled: 1 }), 100);
+  gate.acceptControl(control(1100, { state: 2 }), 100);
+  assert.equal(gate.ready(100), false); assert.equal(gate.canStop(100), true);
+  assert.equal(gate.command("live", 100), null); assert.equal(gate.command("stop", 100), "LIDAR STOP\n");
+  gate.acceptIdentity(identity(1200, { ...profile, driver_fault_mask: 3 }), 200);
+  assert.equal(gate.command("stop", 200), "LIDAR STOP\n"); assert.equal(gate.command("live", 200), null);
+  assert.equal(gate.canStop(1200), false);
+  for (const bad of [{ ...profile, target: "autonomous-imu" }, { ...profile, profile: "4DRV8874_AUTONOMOUS_IMU" }, { ...profile, driver_fault_mask: 16 }]) {
+    assert.equal(gate.acceptIdentity(identity(1400, bad), 1300), false);
+    assert.equal(gate.command("stop", 1300), null);
+  }
+  assert.equal(gate.acceptIdentity(identity(1600), 1400), true); assert.equal(gate.target, "lidar-diagnostic");
+  gate.disconnect(); assert.equal(gate.target, null);
 });

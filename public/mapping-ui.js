@@ -530,16 +530,22 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   function acceptScan(scan, now = clock(), options = {}) {
     // Run LiDAR-only estimation before map/P1 gates. A missing wheel pose must
     // not suppress an independent estimate made from the raw scan pair.
-    lidarOdometry.acceptScan(scan, now, options);
+    // L2 is stamped at the observed midpoint, before the closing boundary
+    // makes the revolution available. Account for that known half-duration
+    // once; the map model separately receives the original observer age.
+    const duration = scan?.duration_ms;
+    const acquisitionOptions = { ...options, ageMs: (options.ageMs ?? 0) +
+      (Number.isInteger(duration) && duration >= 1 && duration <= 1000 ? duration / 2 : 0) };
+    lidarOdometry.acceptScan(scan, now, acquisitionOptions);
     syncLocalizationMap(now);
-    const sourceAge = options.ageMs ?? 0, rawKey = rawScanIdentity(scan, options.source || "usb");
+    const sourceAge = acquisitionOptions.ageMs, rawKey = rawScanIdentity(scan, options.source || "usb");
     if (rawKey && Array.isArray(scan.distances) && scan.distances.length === 180 && Number.isFinite(sourceAge) && sourceAge >= 0 && sourceAge < 500 && !rawScanCache.has(rawKey)) {
       rawScanCache.set(rawKey, { scan: { ...scan, distances: [...scan.distances] }, at: now - sourceAge });
       while (rawScanCache.size > 16) rawScanCache.delete(rawScanCache.keys().next().value);
     }
-    mapLocalizer.acceptScan(scan, now, options);
+    mapLocalizer.acceptScan(scan, now, acquisitionOptions);
     const key = scan ? `${scan.boot_id}:${scan.probe}:${scan.seq}:${scan.time_ms}` : null;
-    const age = options.ageMs || 0;
+    const age = acquisitionOptions.ageMs;
     if (key && key !== lastScanKey && Number.isFinite(age) && age >= 0) { lastScanKey = key; lastScanAt = now - age; lastScanBoot = scan.boot_id; }
     const result = model.ingestScan(scan, now, options);
     if (result?.kind === "rejected" && ["building", "comparing"].includes(currentSnapshot(now).state)) message(result.reason || "Nube no compatible con la posición actual.", true, 1500);

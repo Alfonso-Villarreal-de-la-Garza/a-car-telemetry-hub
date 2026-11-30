@@ -5,7 +5,7 @@ export const LIDAR_ASSEMBLY_MS = 500;
 export const LIDAR_HOLD_MS = 5000;
 const uint32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 const newer = (value, previous) => value !== previous && ((value - previous) >>> 0) < 0x80000000;
-const sameKey = (a, b) => a && b && a.boot_id === b.boot_id && a.probe === b.probe && a.seq === b.seq && a.time_ms === b.time_ms;
+const sameKey = (a, b) => a && b && a.boot_id === b.boot_id && a.probe === b.probe && a.seq === b.seq && a.time_ms === b.time_ms && a.duration_ms === b.duration_ms;
 
 export function parseLidarFrame(line) {
   if (typeof line !== "string" || line.length > 340) return null;
@@ -18,15 +18,19 @@ export function parseLidarFrame(line) {
   }
   if (crc !== Number.parseInt(match[2], 16)) return null;
   const fields = match[1].split(",");
-  if (fields.length !== 10 || fields[0] !== "L1" || !fields.slice(1, 9).every(value => /^\d{1,10}$/.test(value)) ||
-      !/^[0-9A-F]{240}$/.test(fields[9])) return null;
-  const values = fields.slice(1, 9).map(Number);
+  const timed = fields[0] === "L2", numericEnd = timed ? 10 : 9;
+  if ((!timed && fields[0] !== "L1") || fields.length !== numericEnd + 1 || !fields.slice(1, numericEnd).every(value => /^\d{1,10}$/.test(value)) ||
+      !/^[0-9A-F]{240}$/.test(fields[numericEnd])) return null;
+  const values = fields.slice(1, numericEnd).map(Number);
   if (!values.every(uint32)) return null;
-  const [boot_id, probe, seq, time_ms, part, parts, start_bin, count] = values;
+  const [boot_id, probe, seq, time_ms] = values;
+  const duration_ms = timed ? values[4] : undefined;
+  const [part, parts, start_bin, count] = values.slice(timed ? 5 : 4);
   if (!boot_id || !probe || !seq || part >= LIDAR_PARTS || parts !== LIDAR_PARTS ||
-      count !== LIDAR_BINS_PER_PART || start_bin !== part * LIDAR_BINS_PER_PART) return null;
-  return { boot_id, probe, seq, time_ms, part, distances: Array.from({ length: count },
-    (_, index) => Number.parseInt(fields[9].slice(index * 4, index * 4 + 4), 16)) };
+      count !== LIDAR_BINS_PER_PART || start_bin !== part * LIDAR_BINS_PER_PART ||
+      (timed && (duration_ms < 1 || duration_ms > 1000))) return null;
+  return { boot_id, probe, seq, time_ms, ...(timed ? { duration_ms } : {}), part, distances: Array.from({ length: count },
+    (_, index) => Number.parseInt(fields[numericEnd].slice(index * 4, index * 4 + 4), 16)) };
 }
 
 // Only complete, ordered revolutions become observations. Neither duplicates
@@ -79,6 +83,7 @@ export class LidarTracker {
     pending.parts.push(frame.distances);
     if (pending.parts.length !== LIDAR_PARTS) return { kind: "pending" };
     this.record = { boot_id: frame.boot_id, probe: frame.probe, seq: frame.seq, time_ms: frame.time_ms,
+      ...(frame.duration_ms === undefined ? {} : { duration_ms: frame.duration_ms }),
       distances: pending.parts.flat() };
     this.receivedAt = pending.receivedAt; this.pending = null;
     return { kind: "scan", scan: this.record };
@@ -90,20 +95,30 @@ export class LidarTracker {
   }
 }
 
-// These commands address the motor-locked sensor diagnostic, never an actuator.
+// LiDAR commands never arm motors. Starting requires a quiet known profile;
+// stopping remains available during motion on the explicit LiDAR drive profile.
 export class LidarCommandGate {
   constructor() { this.disconnect(); }
   disconnect() { this.identity = null; this.lastIdentity = null; this.identityAt = null; this.control = null; this.controlAt = null; this.controlTime = null; }
   acceptIdentity(line, now) {
     const fields = /^identity t=(\d+) profile=(\S+) target=(\S+) motor_mask=(\d+) encoder_mask=(\d+) output_enabled=(\d+) driver_fault_mask=(\d+) git_revision=(\S+) git_dirty=(\S+) source_sha256=([0-9a-fA-F]{64})$/.exec(line);
-    if (!fields || !Number.isFinite(now) || !uint32(Number(fields[1])) || fields[2] !== "LIDAR_C1_DIAGNOSTIC" ||
-        fields[3] !== "lidar-diagnostic" || fields[4] !== "15" || fields[5] !== "15" || fields[6] !== "0" ||
-        fields[7] !== "0" || !/[1-9a-f]/i.test(fields[10])) {
+    const knownProfile = fields && ((fields[2] === "LIDAR_C1_DIAGNOSTIC" && fields[3] === "lidar-diagnostic") ||
+      (fields[2] === "4DRV8874_AUTONOMOUS_LIDAR" && fields[3] === "autonomous-lidar"));
+    const diagnostic = fields?.[3] === "lidar-diagnostic";
+    if (!fields || !knownProfile || !Number.isFinite(now) || !uint32(Number(fields[1])) ||
+        fields[4] !== "15" || fields[5] !== "15" || !/^[01]$/.test(fields[6]) ||
+        !uint32(Number(fields[7])) || Number(fields[7]) > 15 ||
+        (diagnostic && (fields[6] !== "0" || fields[7] !== "0")) || !/[1-9a-f]/i.test(fields[10])) {
       this.identity = null; this.identityAt = null; this.control = null; this.controlAt = null; return false;
     }
-    const next = { time: Number(fields[1]), source: fields[10].toLowerCase() };
-    if (this.lastIdentity && next.source === this.lastIdentity.source && next.time === this.lastIdentity.time) return this.identity !== null;
-    if (this.lastIdentity && (next.source !== this.lastIdentity.source || !newer(next.time, this.lastIdentity.time))) {
+    const next = { time: Number(fields[1]), source: fields[10].toLowerCase(), target: fields[3], outputEnabled: Number(fields[6]), driverFaultMask: Number(fields[7]) };
+    if (this.lastIdentity && next.source === this.lastIdentity.source && next.time === this.lastIdentity.time) {
+      if (JSON.stringify(next) !== JSON.stringify(this.lastIdentity)) {
+        this.identity = this.control = null; this.identityAt = this.controlAt = null; return false;
+      }
+      return this.identity !== null;
+    }
+    if (this.lastIdentity && (next.source !== this.lastIdentity.source || next.target !== this.lastIdentity.target || !newer(next.time, this.lastIdentity.time))) {
       this.control = null; this.controlAt = null; this.controlTime = null;
     }
     this.identity = this.lastIdentity = next; this.identityAt = now; return true;
@@ -120,12 +135,14 @@ export class LidarCommandGate {
     this.control = { time: frame.time }; this.controlAt = now; return true;
   }
   ready(now) {
-    return Number.isFinite(now) && this.identity !== null && this.control !== null &&
-      now >= this.identityAt && now - this.identityAt < 1000 && now >= this.controlAt && now - this.controlAt < 1000;
+    return this.canStop(now) && this.identity.outputEnabled === 0 && this.identity.driverFaultMask === 0 &&
+      this.control !== null && now >= this.controlAt && now - this.controlAt < 1000;
   }
+  get target() { return this.identity?.target ?? null; }
+  canStop(now) { return Number.isFinite(now) && this.identity !== null && now >= this.identityAt && now - this.identityAt < 1000; }
   command(operation, now) {
-    if (!this.ready(now)) return null;
-    return operation === "live" ? "LIDAR LIVE\n" : operation === "stop" ? "LIDAR STOP\n" : null;
+    if (operation === "stop") return this.canStop(now) ? "LIDAR STOP\n" : null;
+    return operation === "live" && this.ready(now) ? "LIDAR LIVE\n" : null;
   }
 }
 

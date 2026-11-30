@@ -197,9 +197,14 @@ function renderLidar() {
   lidarView.render(view, range);
   const direct = mode === "serial" && !serialBridgeActive && serialPort !== null;
   const ready = direct && lidarGate.ready(now) && !lidarWriting;
-  byId("lidar-start").disabled = !ready; byId("lidar-stop").disabled = !ready;
-  byId("lidar-command-status").textContent = lidarCommandMessage || (ready
-    ? "Escaneo USB · motores bloqueados" : "Escaneo USB · requiere diagnóstico con motores bloqueados");
+  const canStop = direct && lidarGate.canStop(now) && !lidarWriting;
+  const mappingProfile = lidarGate.target === "autonomous-lidar";
+  byId("lidar-start").disabled = !ready; byId("lidar-stop").disabled = !canStop;
+  byId("lidar-command-status").textContent = lidarCommandMessage || (mappingProfile
+    ? ready ? "LiDAR por ST-LINK · inicio en reposo · mapeo lento con poses sincronizadas"
+      : "LiDAR por ST-LINK · detén y desarma el carrito para iniciar otro escaneo"
+    : ready ? "Escaneo USB · motores bloqueados"
+      : "LiDAR requiere USB ST-LINK y firmware compatible");
   byId("lidar-live-status").textContent = view.scan
     ? `${view.scan.distances.filter(value => value > 0).length}/180 sectores · ${view.scan.distances.filter(value => value > range * 4000).length} fuera de radio · secuencia ${view.scan.seq} · recepción ${view.ageMs < 1000 ? "<1" : Math.floor(view.ageMs / 1000)} s · marco LiDAR`
     : "Marco del sensor · montaje angular sin calibrar · sin puntos recientes";
@@ -224,7 +229,7 @@ async function sendLidarCommand(operation) {
   const job = lidarWrites.catch(() => {}).then(async () => {
     const command = lidarGate.command(operation, performance.now());
     if (mode !== "serial" || serialBridgeActive || !boundPort || boundPort !== serialPort || token !== serialConnectionToken || !command || !boundPort.writable)
-      throw new Error("Espera USB y diagnóstico reciente con motores bloqueados.");
+      throw new Error("Espera ST-LINK y una identidad LiDAR reciente; para iniciar, detén y desarma el carrito.");
     lidarWriting = true; renderLidar();
     const writer = boundPort.writable.getWriter();
     try { await writer.write(new TextEncoder().encode(command)); }
@@ -763,7 +768,7 @@ function consume(line) {
     if (!lidarGate.acceptIdentity(line, performance.now())) { lidar.disconnect(); mappingView.pauseScanInput(); lidarCommandMessage = ""; }
     renderLidar(); return;
   }
-  if (line.startsWith("@L1,")) {
+  if (line.startsWith("@L1,") || line.startsWith("@L2,")) {
     if (mode === "serial" && !serialBridgeActive) {
       const now = performance.now(), result = lidar.accept(line, now);
       if (result.kind === "scan") mappingView.acceptScan(result.scan, now, { ageMs: now - lidar.receivedAt, source: "usb" });
@@ -772,7 +777,9 @@ function consume(line) {
     return;
   }
   if (line.startsWith("lidar event=") && mode === "serial" && !serialBridgeActive) {
-    if (/\bevent=scan_begin\b/.test(line)) lidarCommandMessage = "Escaneando por USB · motores bloqueados";
+    if (/\bevent=scan_begin\b/.test(line)) lidarCommandMessage = lidarGate.target === "autonomous-lidar"
+      ? "Escaneando por ST-LINK · el mapa descarta vueltas con movimiento excesivo"
+      : "Escaneando por USB · motores bloqueados";
     else if (/\bevent=result\b/.test(line)) {
       const reason = /\breason=([a-z_]+)\b/.exec(line)?.[1];
       lidarCommandMessage = /\bscan_ok=1\b/.test(line) ? "Escaneo terminado · última lectura retenida 5 s" :

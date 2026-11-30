@@ -1,4 +1,5 @@
 import { validatePose } from "./navigation.js";
+import { LidarPoseHistory, LIDAR_POSE_BRACKET_MS, LIDAR_SCAN_TRANSLATION_MM, LIDAR_SCAN_ROTATION_MDEG, LIDAR_SCAN_WARP_MM } from "./lidar-pose-history.js";
 
 export const MAP_MAX_FILE_BYTES = 1024 * 1024;
 export const MAP_POSE_MAX_AGE_MS = 500;
@@ -32,10 +33,33 @@ function validName(value) {
 }
 function validScan(value) {
   return Boolean(value && ["boot_id", "probe", "seq"].every(key => positiveInteger(value[key])) && uint32(value.time_ms) &&
+    (value.duration_ms === undefined || Number.isInteger(value.duration_ms) && value.duration_ms >= 1 && value.duration_ms <= 1000) &&
     Array.isArray(value.distances) && value.distances.length === 180 && value.distances.every(range => Number.isInteger(range) && range >= 0 && range <= 65535));
 }
 function scanKey(scan) { return `${scan.boot_id}:${scan.probe}`; }
-function scanIdentity(scan) { return Object.fromEntries(["boot_id", "probe", "seq", "time_ms"].map(key => [key, scan[key]])); }
+function scanIdentity(scan) { return { ...Object.fromEntries(["boot_id", "probe", "seq", "time_ms"].map(key => [key, scan[key]])),
+  ...(scan.duration_ms === undefined ? {} : { duration_ms: scan.duration_ms }) }; }
+function timingMetadata() {
+  return { model: "L2_midpoint_P1_bracket/v1", clock: "STM32_milliseconds", compensation: "none_motion_gate",
+    maximum_pose_gap_ms: LIDAR_POSE_BRACKET_MS, maximum_translation_mm: LIDAR_SCAN_TRANSLATION_MM,
+    maximum_rotation_mdeg: LIDAR_SCAN_ROTATION_MDEG, maximum_estimated_warp_mm: LIDAR_SCAN_WARP_MM,
+    timed_scan_count: 0, legacy_scan_count: 0 };
+}
+function validateTiming(value, count, first, last) {
+  if (value === undefined) {
+    if (first.duration_ms !== undefined || last.duration_ms !== undefined) throw new Error("El mapa L2 necesita metadatos de asociación temporal.");
+    return null;
+  }
+  const expected = timingMetadata();
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.entries(expected).some(([key, n]) => !key.endsWith("scan_count") && value[key] !== n) ||
+      !["timed_scan_count", "legacy_scan_count"].every(k => Number.isInteger(value[k]) && value[k] >= 0) ||
+      value.timed_scan_count + value.legacy_scan_count !== count ||
+      value.timed_scan_count < [first, last].filter(s => s.duration_ms !== undefined).length ||
+      value.legacy_scan_count < [first, last].filter(s => s.duration_ms === undefined).length)
+    throw new Error("Los metadatos temporales o los límites de movimiento del mapa no son válidos.");
+  return { ...expected, timed_scan_count: value.timed_scan_count, legacy_scan_count: value.legacy_scan_count };
+}
 function localPose(raw, origin) {
   if (!raw || !origin || epoch(raw) !== epoch(origin)) return null;
   const radians = origin.heading_mdeg * Math.PI / 180000, cosine = Math.cos(radians), sine = Math.sin(radians);
@@ -93,6 +117,7 @@ export function validateLidarMap(value) {
   if (!newer(value.metadata.last_scan.time_ms, value.metadata.first_scan.time_ms) ||
       (value.metadata.first_scan.probe === value.metadata.last_scan.probe && !newer(value.metadata.last_scan.seq, value.metadata.first_scan.seq)))
     throw new Error("Los escaneos del mapa no están ordenados temporalmente.");
+  const timing = validateTiming(value.metadata.timing, value.metadata.scan_count, value.metadata.first_scan, value.metadata.last_scan);
   return {
     schema: "acar.lidar-map/v1", id: value.id, name,
     frame: { id: "map_local", x_positive: "forward_at_creation", y_positive: "left_at_creation", yaw_positive: "counterclockwise" },
@@ -100,12 +125,14 @@ export function validateLidarMap(value) {
     grid: { width: WIDTH, height: HEIGHT, resolution_m: RESOLUTION, origin_m: [...ORIGIN], row_order: "x_fastest_y_increasing", data: [...grid.data] },
     metadata: { created_ms: value.metadata.created_ms, scan_count: value.metadata.scan_count,
       first_scan: scanIdentity(value.metadata.first_scan), last_scan: scanIdentity(value.metadata.last_scan),
-      source: "L1_180_nearest_return_sectors_2deg", sensor_angle_positive: "clockwise", distance_conversion: "metres=q2/4000",
+      ...(timing ? { timing } : {}),
+      source: timing?.timed_scan_count ? timing.legacy_scan_count ? "L1_L2_180_nearest_return_sectors_2deg" : "L2_180_nearest_return_sectors_2deg" : "L1_180_nearest_return_sectors_2deg", sensor_angle_positive: "clockwise", distance_conversion: "metres=q2/4000",
       pose_source: "P1_wheel_odometry", scan_matching: false, imu_fusion: false,
       inverse_model: { p_hit: .7, p_miss: .4, cap_log_odds: 3.5, minimum_observations: 3, occupied_threshold: .65, free_threshold: .35 } },
   };
 }
-function validScanMetadata(value) { return Boolean(value && ["boot_id", "probe", "seq"].every(key => positiveInteger(value[key])) && uint32(value.time_ms)); }
+function validScanMetadata(value) { return Boolean(value && ["boot_id", "probe", "seq"].every(key => positiveInteger(value[key])) && uint32(value.time_ms) &&
+  (value.duration_ms === undefined || Number.isInteger(value.duration_ms) && value.duration_ms >= 1 && value.duration_ms <= 1000)); }
 export function parseLidarMap(text) {
   if (typeof text !== "string" || text.length > MAP_MAX_FILE_BYTES || new TextEncoder().encode(text).length > MAP_MAX_FILE_BYTES)
     throw new Error("El archivo de mapa supera 1 MB.");
@@ -128,6 +155,7 @@ export class LiveLidarMap {
     this.lastStreams = new Map(); this.retiredStreams = []; this.activeStream = null;
     this.overlay = null; this.comparison = null; this.status = "Conecta el carrito para recibir posición y LiDAR.";
     this.odds = null; this.observations = null; this.gridCache = null; this.centersCache = null;
+    this.poseHistory = new LidarPoseHistory(); this.pendingScan = null; this.lastTimedStreams = new Map();
   }
   poseFresh(now) { return finiteClock(now) && this.poseRecord && this.poseFreshUntil !== null && now >= this.poseAt && now < this.poseFreshUntil; }
   requirePose(pose, now) {
@@ -139,11 +167,13 @@ export class LiveLidarMap {
   setPose(value, now, { ageMs = 0, source = "usb" } = {}) {
     const pose = validatePose(value);
     if (!pose || !finiteClock(now) || !Number.isFinite(ageMs) || ageMs < 0 || !["usb", "wifi", "espnow"].includes(source)) {
+      this.clearTemporal();
       this.poseFreshUntil = null; this.stop(); this.overlay = this.comparison = null;
       this.status = "Sin posición válida reciente; adquisición y comparación detenidas.";
       return { kind: "invalid" };
     }
     if (!pose.valid) {
+      this.clearTemporal();
       this.poseFreshUntil = null; this.stop(); this.status = "Posición del carrito no válida; mapa detenido.";
       return { kind: "invalid" };
     }
@@ -153,12 +183,13 @@ export class LiveLidarMap {
     if (changedEpoch && pose.boot_id === this.poseRecord.boot_id && pose.frame_seq !== this.poseRecord.frame_seq && !newer(pose.frame_seq, this.poseRecord.frame_seq))
       return { kind: "replay" };
     if (!changedEpoch && this.poseRecord && pose.seq === this.poseRecord.seq) {
-      if (!samePose(pose, this.poseRecord)) return { kind: "invalid" };
+      if (!samePose(pose, this.poseRecord)) { this.poseHistory.clear(); this.pendingScan = null; return { kind: "invalid" }; }
       this.poseFreshUntil = this.poseFreshUntil === null ? null : Math.min(this.poseFreshUntil, now + MAP_POSE_MAX_AGE_MS - ageMs);
       if (!changedSource) return { kind: this.poseFresh(now) ? "same" : "stale" };
     } else if (!changedEpoch && this.poseRecord && (!newer(pose.seq, this.poseRecord.seq) ||
       (pose.time_ms !== this.poseRecord.time_ms && !newer(pose.time_ms, this.poseRecord.time_ms)))) return { kind: "replay" };
     if (changedEpoch || changedSource) {
+      this.clearTemporal();
       if (changedEpoch) {
         this.retiredPoseEpochs.push(epoch(this.poseRecord)); if (this.retiredPoseEpochs.length > 8) this.retiredPoseEpochs.shift();
         if (pose.boot_id !== this.poseRecord.boot_id) { this.retiredBoots.push(this.poseRecord.boot_id); if (this.retiredBoots.length > 8) this.retiredBoots.shift(); }
@@ -177,7 +208,9 @@ export class LiveLidarMap {
       ? Math.min(this.poseFreshUntil, now + MAP_POSE_MAX_AGE_MS - ageMs)
       : repeatedSample ? null : now + MAP_POSE_MAX_AGE_MS - ageMs;
     this.poseRecord = pose; this.poseSource = source;
-    return { kind: changedEpoch || changedSource ? "frame" : this.poseFresh(now) ? "fresh" : "stale", pose: { ...pose } };
+    this.poseHistory.add(pose, now, { ageMs, source });
+    const pending = this.retryPending(now);
+    return { kind: changedEpoch || changedSource ? "frame" : this.poseFresh(now) ? "fresh" : "stale", pose: { ...pose }, ...(pending ? { mapping: pending } : {}) };
   }
   create(value, { name = "Mapa LiDAR", mount } = {}, now) {
     const pose = this.requirePose(value, now), checkedMount = validMount(mount), checkedName = validName(name);
@@ -185,15 +218,17 @@ export class LiveLidarMap {
       name: checkedName, origin: { ...pose }, mount: checkedMount,
       frame: { id: "map_local", x_positive: "forward_at_creation", y_positive: "left_at_creation", yaw_positive: "counterclockwise" },
       grid: { width: WIDTH, height: HEIGHT, resolution_m: RESOLUTION, origin_m: [...ORIGIN], row_order: "x_fastest_y_increasing", data: new Int8Array(WIDTH * HEIGHT).fill(-1) },
-      metadata: { created_ms: Math.trunc(now), scan_count: 0, first_scan: null, last_scan: null } };
+      metadata: { created_ms: Math.trunc(now), scan_count: 0, first_scan: null, last_scan: null, timing: timingMetadata() } };
     this.map = map; this.alignmentOrigin = { ...pose };
     this.odds = new Float32Array(WIDTH * HEIGHT); this.observations = new Uint32Array(WIDTH * HEIGHT);
     this.gridCache = this.centersCache = null; this.overlay = this.comparison = null;
     this.lastStreams.clear(); this.retiredStreams = []; this.activeStream = null;
+    this.pendingScan = null; this.lastTimedStreams.clear();
     this.state = "building"; this.status = "Creando mapa con escaneos nuevos y posición P1. Sin SLAM."; this.revision++;
     return { ok: true };
   }
   stop() {
+    this.pendingScan = null;
     if (this.state === "building" || this.state === "comparing") {
       this.state = this.map ? "ready" : "empty";
       this.status = this.map ? "Referencia congelada. Puedes guardarla o comparar." : "Sin mapa.";
@@ -221,25 +256,77 @@ export class LiveLidarMap {
     if (!finiteClock(now) || !samePose(pose, this.poseRecord) || !Number.isFinite(age) || age < 0 || age >= MAP_PRESENTATION_MS)
       throw new Error("Espera una posición mostrada de menos de cinco segundos para poner X/Y en cero.");
     this.displayOrigin = { ...pose }; this.displayOriginKind = "reset";
+    // The view zero does not move the map. Refill temporal witnesses before
+    // another L2 integration; no queued pre-reset cloud can appear afterwards.
+    this.poseHistory.clear(); this.pendingScan = null;
     return { ok: true };
   }
   clearConnection() {
+    this.clearTemporal();
     this.stop(); this.alignmentOrigin = null; this.sessionOrigin = this.displayOrigin = null;
     this.poseRecord = null; this.poseAt = this.poseFreshUntil = null; this.poseSource = null;
     this.overlay = this.comparison = null; this.lastStreams.clear(); this.retiredStreams = []; this.activeStream = null;
     this.status = this.map ? "Mapa conservado; conexión cerrada. Vuelve a ubicar su inicio al reconectar." : "Conecta el carrito para recibir posición y LiDAR.";
   }
-  ingestScan(scan, now, { ageMs = 0, source = "usb" } = {}) {
+  clearTemporal() { this.poseHistory.clear(); this.pendingScan = null; this.lastTimedStreams.clear(); }
+  expirePending(now) {
+    if (!this.pendingScan) return false;
+    const age = now - this.pendingScan.observedAt + this.pendingScan.scan.duration_ms / 2;
+    if (!finiteClock(now) || now < this.pendingScan.observedAt || age < 0 || age >= MAP_POSE_MAX_AGE_MS) {
+      this.pendingScan = null; this.status = "Escaneo L2 vencido esperando P1; no se integró una nube antigua."; return true;
+    }
+    return false;
+  }
+  retryPending(now) {
+    if (!this.pendingScan || this.expirePending(now)) return null;
+    const pending = this.pendingScan;
+    return this.ingestScan(pending.scan, now, { ageMs: now - pending.observedAt, source: pending.source, retry: true });
+  }
+  ingestScan(scan, now, { ageMs = 0, source = "usb", retry = false } = {}) {
     const reject = reason => { this.status = reason; return { kind: "rejected", reason }; };
     if (!validScan(scan) || !finiteClock(now) || !Number.isFinite(ageMs) || ageMs < 0) return reject("Escaneo no válido.");
     if (this.state !== "building" && this.state !== "comparing") return { kind: "ignored" };
-    if (!this.poseFresh(now) || ageMs >= MAP_POSE_MAX_AGE_MS) return reject("Esperando escaneo y posición recientes; la última lectura solo se conserva para mostrar.");
+    const timed = scan.duration_ms !== undefined, acquisitionAge = ageMs + (timed ? scan.duration_ms / 2 : 0);
+    if (!this.poseFresh(now) || acquisitionAge >= MAP_POSE_MAX_AGE_MS) {
+      if (timed) this.pendingScan = null;
+      return reject("Esperando escaneo y posición recientes; la última lectura solo se conserva para mostrar.");
+    }
     if (source !== this.poseSource || scan.boot_id !== this.poseRecord.boot_id || !this.alignmentOrigin || epoch(this.alignmentOrigin) !== epoch(this.poseRecord))
       return reject("Escaneo y posición pertenecen a referencias distintas. Ubica el inicio del mapa.");
-    if (Math.abs(elapsed(scan.time_ms, this.poseRecord.time_ms)) > POSE_SCAN_TOLERANCE_MS)
+    if (!timed && Math.abs(elapsed(scan.time_ms, this.poseRecord.time_ms)) > POSE_SCAN_TOLERANCE_MS)
       return reject("Escaneo y posición separados por más de 250 ms; esperando datos coherentes.");
     const stream = scanKey(scan), previous = this.lastStreams.get(stream);
     if (this.retiredStreams.includes(stream) || (previous && (!newer(scan.seq, previous.seq) || !newer(scan.time_ms, previous.time_ms)))) return { kind: "ignored" };
+    let matchedPose = this.poseRecord, timedMatch = null;
+    if (timed) {
+      if (!retry) {
+        const seen = this.lastTimedStreams.get(stream), signature = JSON.stringify(scan);
+        if (seen && scan.seq === seen.seq) {
+          if (signature !== seen.signature) { this.pendingScan = null; return reject("Una nube L2 repetida cambió de contenido o duración."); }
+          return { kind: this.pendingScan ? "pending" : "ignored" };
+        }
+        if (seen && (!newer(scan.seq, seen.seq) || !newer(scan.time_ms, seen.time_ms))) return { kind: "ignored" };
+        this.lastTimedStreams.set(stream, { seq: scan.seq, time_ms: scan.time_ms, signature });
+        if (this.lastTimedStreams.size > 16) this.lastTimedStreams.delete(this.lastTimedStreams.keys().next().value);
+        this.pendingScan = null;
+        if (this.activeStream && this.activeStream !== stream) {
+          const oldProbe = Number(this.activeStream.split(":")[1]);
+          if (!newer(scan.probe, oldProbe)) return { kind: "ignored" };
+          this.retiredStreams.push(this.activeStream); if (this.retiredStreams.length > 8) this.retiredStreams.shift();
+        }
+        this.activeStream = stream;
+      }
+      const ranges = scan.distances.filter(q2 => q2 > 0 && q2 <= 48000);
+      timedMatch = this.poseHistory.resolve(scan, now, { source, maximumRangeM: ranges.length ? Math.max(...ranges) / 4000 : 0,
+        mountRadiusM: Math.hypot(this.map.mount.x_m, this.map.mount.y_m) });
+      if (timedMatch.kind === "pending") {
+        if (!retry) this.pendingScan = { scan: { ...scan, distances: [...scan.distances] }, source, observedAt: now - ageMs };
+        this.status = timedMatch.reason; return { kind: "pending", reason: timedMatch.reason };
+      }
+      this.pendingScan = null;
+      if (timedMatch.kind !== "ready") return reject(timedMatch.reason);
+      matchedPose = timedMatch.pose;
+    }
     if (this.activeStream && this.activeStream !== stream) {
       const oldProbe = Number(this.activeStream.split(":")[1]);
       if (scan.boot_id === this.poseRecord.boot_id && !newer(scan.probe, oldProbe)) return { kind: "ignored" };
@@ -247,7 +334,7 @@ export class LiveLidarMap {
     }
     this.activeStream = stream; this.lastStreams.set(stream, { seq: scan.seq, time_ms: scan.time_ms });
     if (this.lastStreams.size > 16) this.lastStreams.delete(this.lastStreams.keys().next().value);
-    const robot = localPose(this.poseRecord, this.alignmentOrigin), points = [], mount = this.map.mount;
+    const robot = localPose(matchedPose, this.alignmentOrigin), points = [], mount = this.map.mount;
     const mountPose = { x: mount.x_m, y: mount.y_m, heading_deg: mount.yaw_deg_ccw };
     const sensor = transform({ x: mount.x_m, y: mount.y_m }, robot);
     for (let index = 0; index < 180; index++) {
@@ -257,7 +344,7 @@ export class LiveLidarMap {
       points.push(transform(transform({ x: radius * Math.cos(angle), y: -radius * Math.sin(angle) }, mountPose), robot));
     }
     if (!points.length) return reject("Escaneo sin retornos utilizables; las zonas sin retorno siguen desconocidas.");
-    this.overlay = { points, receivedAt: now - ageMs, identity: scanIdentity(scan) };
+    this.overlay = { points, receivedAt: now - acquisitionAge, identity: scanIdentity(scan), timing: timedMatch?.motion || null };
     if (this.state === "building") {
       const start = cellFor(sensor.x, sensor.y);
       if (!start) return reject("El sensor quedó fuera de los límites del mapa.");
@@ -277,10 +364,12 @@ export class LiveLidarMap {
       for (const index of frees) if (!hits.has(index)) update(index, missLog);
       for (const index of hits) update(index, hitLog);
       this.map.metadata.scan_count++;
+      this.map.metadata.timing ||= { ...timingMetadata(), legacy_scan_count: this.map.metadata.scan_count - 1 };
+      this.map.metadata.timing[timed ? "timed_scan_count" : "legacy_scan_count"]++;
       this.map.metadata.first_scan ||= scanIdentity(scan); this.map.metadata.last_scan = scanIdentity(scan);
       this.gridCache = this.centersCache = null; this.revision++;
-      this.status = `Creando mapa · ${this.map.metadata.scan_count} escaneos · posición por encoders, sin SLAM.`;
-      return { kind: "integrated" };
+      this.status = `Creando mapa · ${this.map.metadata.scan_count} escaneos · ${timed ? "L2 alineado con P1; límite de movimiento, sin deskew" : "L1: tiempo de cierre; referencia estática, sin compensación de movimiento"}.`;
+      return { kind: "integrated", ...(timedMatch ? { timing: timedMatch.motion, bracket: timedMatch.bracket } : {}) };
     }
     this.comparison = this.compare(points);
     this.overlay.points = this.comparison.classified;
@@ -319,6 +408,7 @@ export class LiveLidarMap {
     const checked = typeof value === "string" ? parseLidarMap(value) : validateLidarMap(value);
     // All validation precedes replacing the current map.
     this.map = checked; this.state = "ready"; this.alignmentOrigin = null;
+    this.pendingScan = null; this.lastTimedStreams.clear();
     if (currentPose && finiteClock(now) && this.poseFresh(now) && samePose(validatePose(currentPose), this.poseRecord) && epoch(currentPose) === epoch(checked.origin))
       this.alignmentOrigin = { ...checked.origin };
     this.odds = this.observations = null; this.overlay = this.comparison = null; this.gridCache = this.centersCache = null;
@@ -327,6 +417,7 @@ export class LiveLidarMap {
     return { ok: true, aligned: Boolean(this.alignmentOrigin) };
   }
   snapshot(now) {
+    this.expirePending(now);
     const age = this.poseAt === null || !finiteClock(now) ? null : now - this.poseAt;
     const heldPose = age !== null && age >= 0 && age < MAP_PRESENTATION_MS ? this.poseRecord : null;
     const origin = this.map ? this.alignmentOrigin : this.sessionOrigin;
