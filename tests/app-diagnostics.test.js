@@ -150,7 +150,7 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
     prepareDisplayedReferenceZero(...args) { const plan = super.prepareDisplayedReferenceZero(...args); return plan.ok ? { ...plan, commit: () => false } : plan; }
   };
   const executable = source.replace(/^import [^\n]+\r?\n/gm, "") +
-    "\nreturn { consume, setMode, clearReadings, connectEsp32, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, remoteClient, autonomyRun, applyPidGains, sendRemoteConfiguration, writeRemoteCommand, renderRemoteControls, routeCallbacks: snapshotCallbacks, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
+    "\nreturn { consume, setMode, clearReadings, connectSerial, connectEsp32, serialCapture, createSerialReceiver, showView, renderDiagnostics, renderOdometry, renderCurrentSensors, zeroReferences, updateZeroReferenceButton, renderLidar, sendLidarCommand, remoteClient, autonomyRun, applyPidGains, sendRemoteConfiguration, writeRemoteCommand, renderRemoteControls, routeCallbacks: snapshotCallbacks, prepareLidarPort: port => { setMode('serial'); serialPort = port; ++serialConnectionToken; }, getRawState: () => ({previous,lastControl,diagnosticTelemetryAt}), getReferenceState: () => ({wheelReference, imuReference:imu.reference, imuExpiresAt:imu.expiresAt, imuRecord:imu.record, imuFresh:imu.fresh(performance.now()), poseFresh:waypointEditor.getCurrentRawPose?.() !== null, wheel:lastWheelSnapshot}) };";
   const api = new Function(...Object.keys(dependencies), executable)(...Object.values(dependencies));
   const advanceTo = now => {
     for (;;) {
@@ -160,8 +160,52 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
     }
     clock.now = now;
   };
-  return { api, clock, captures, advanceTo, location: dependencies.location, get: id => document.getElementById(id) };
+  return { api, clock, captures, advanceTo, location: dependencies.location, navigator: dependencies.navigator, get: id => document.getElementById(id) };
 }
+
+test("actual serial connection captures inbound logical lines before parsing, retains them after close and downloads without writes", async () => {
+  const h = harness(); let reads = 0, closed = 0;
+  const payload = 'gateway version=4 ready=1\r\n{"unrecognized":"actual receiver line"}\r\n';
+  const port = { async open(options) { assert.equal(options.baudRate, 230400); }, async close() { closed++; },
+    readable: { getReader() { return { async read() { return reads++ ? { done: true } : { value: new TextEncoder().encode(payload), done: false }; }, releaseLock() {} }; } },
+    get writable() { throw new Error("read-only capture must not access a serial writer"); } };
+  h.navigator.serial = { async requestPort() { return port; } };
+  assert.equal(h.get("capture-save").disabled, true);
+  await h.api.connectSerial();
+  assert.equal(closed, 1);assert.equal(h.api.serialCapture.snapshot().state, "stopped");
+  assert.equal(h.api.serialCapture.lines, 2);assert.equal(h.get("capture-save").disabled, false);
+  assert.equal(h.get("capture-save").dataset.captureLines, "2");
+  h.get("capture-save").click();
+  const saved = await h.captures.blob.text();assert.ok(saved.endsWith(payload.replaceAll("\r\n", "\n")));
+  assert.match(saved, /^# A-CAR serial capture\n# metadata /);
+  assert.equal(h.api.serialCapture.lines, 2, "downloading preserves retained evidence");
+  h.navigator.serial.requestPort = async () => { const error = new Error("cancelled");error.name = "NotFoundError";throw error; };
+  await h.api.connectSerial();assert.equal(h.api.serialCapture.lines, 2, "cancelled selection preserves the previous capture");
+  h.navigator.serial.requestPort = async () => port;
+  await h.api.connectSerial();assert.equal(h.api.serialCapture.lines, 0, "a successful fresh connection starts a new capture");
+  assert.equal(h.get("capture-save").disabled, true);
+});
+
+test("demo and Wi-Fi processing cannot populate the serial capture", () => {
+  const h = harness();h.api.serialCapture.start();
+  const accept = h.api.createSerialReceiver();
+  for (const mode of ["demo", "esp32"]) {
+    h.api.setMode(mode);accept('ignored logical serial line\n');h.api.consume('unrecognized demo or Wi-Fi line');
+  }
+  assert.equal(h.api.serialCapture.lines, 0);
+  assert.equal(h.get("capture-save").disabled, true);
+});
+
+test("reaching the capture limit does not interrupt protocol processing or extend telemetry freshness", () => {
+  const h = harness();h.api.prepareLidarPort({});h.api.serialCapture.start();h.api.serialCapture.maxLines = 1;
+  h.api.createSerialReceiver()(lines(1000).join("\n") + "\n");
+  assert.equal(h.api.serialCapture.lines, 1);assert.equal(h.api.serialCapture.snapshot().truncated, true);
+  assert.equal(h.api.getRawState().lastControl.valid, 15);
+  assert.equal(h.captures.pid.time, 1000);
+  assert.equal(h.get("capture-save").dataset.captureTruncated, "true");
+  assert.match(h.get("capture-save").textContent, /límite/);
+  h.advanceTo(5000);assert.equal(h.captures.pid, null);
+});
 
 test("actual app only writes bounded LiDAR commands on a fresh direct diagnostic port", async () => {
   const h = harness(), writes = [];

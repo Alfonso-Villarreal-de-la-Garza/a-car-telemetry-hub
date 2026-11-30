@@ -1,10 +1,22 @@
 # A-CAR telemetry hub
 
-**Circuito completo cargado:** ESP32 33 y STM32 compatible incorporan
-traslado desde el último checkpoint al primero, vuelta automática por todos
-los puntos en orden y recuperación del ángulo inicial. Compilación, carga y
-arranque detenido están verificados; falta validar físicamente la figura.
-El ESP32 32 anterior solo ejecutaba regreso directo. La GUI distingue ambas revisiones.
+**Candidato actual cargado:** ESP32 34 y STM32 compatible solicitan hasta
+264 revoluciones por minuto en rectas largas, equivalentes al 80 % de 330
+y aproximadamente 0.94 m/s con llantas nominales de 68 mm. Frenan antes de
+cada checkpoint y conservan aproximación lenta, giro detenido, tolerancias
+y protecciones. La carga y el arranque desarmado están verificados, pero
+los primeros intentos LB se detuvieron durante la alineación por un conflicto
+`DIAGNOSTIC_LIMIT` en el despacho STM32. La corrección r3 distingue el propietario
+autónomo Xbox del diagnóstico USB y aplica el límite real de giro. Ya pasó
+62 suites portables y 325 pruebas GUI, fue cargada y verificada en reposo;
+su repetición física sigue pendiente. No se ha demostrado
+velocidad física al 80 % ni precisión de la prueba larga.
+
+El circuito anterior de 0.25 m/s sí completó físicamente la figura de cinco
+puntos y recuperó el ángulo inicial; el equipo informó aproximadamente una
+pulgada de desplazamiento final. Ese respaldo aceptado se conserva aparte.
+Ambos perfiles parten del último checkpoint, llegan al primero, recorren
+todos en orden y terminan en el inicio con su ángulo guardado.
 
 [Respaldo funcional aceptado del 25 de noviembre de 2026](docs/FUNCTIONAL_BASELINE_2026-11-25.md):
 arquitectura, inicio sin internet, referencias, pruebas, evidencia y pendientes.
@@ -84,6 +96,16 @@ Los datos de USB permanecen en el navegador. El sitio de Cloudflare
 distribuye los archivos de la interfaz y conserva esta adquisición local.
 
 ## Panel local sin internet
+
+La GUI inicia una captura automáticamente al conectar USB. Para descargarla,
+abre **Más opciones → Guardar captura de prueba**. Conserva las líneas reales
+recibidas del receptor, normalizadas a LF; no es una captura byte por byte
+del puerto. El límite es 32 MiB o 250 000 líneas; al alcanzarlo se detiene
+el registro y continúa la visualización. Descargar o desconectar conserva
+la captura de esa sesión. Una conexión USB nueva reemplaza la anterior:
+guarda antes de recargar o reconectar. Cerrar o recargar la página pierde
+el registro que todavía no se haya descargado. La incorporación del
+registrador pasó las 325 pruebas Node completas y la revisión de sintaxis.
 
 Con Node instalado, ejecutar `npm run offline` desde este directorio y abrir
 `http://127.0.0.1:8766` en Chrome o Edge. El servidor usa solo la biblioteca

@@ -1,4 +1,4 @@
-import { channels, countsPerTurn, lineReader, parseControlFrame, parseFrame, parsePidFrame, parseSensorFrame, rpmBetween } from "./telemetry.js";
+import { channels, countsPerTurn, lineReader, parseControlFrame, parseFrame, parsePidFrame, parseSensorFrame, rpmBetween, SerialCapture } from "./telemetry.js";
 import { mountPidView, updatePidView, clearPidView } from "./pid.js";
 import { directWifiUrl, parseWirelessSnapshot, startWirelessTelemetry, wirelessManualCaption } from "./wireless.js";
 import { DiagnosticHistory, diagnosticCaption, diagnosticWheelNames, parseDiagnostic, parseDiagnosticFrame } from "./diagnostics.js";
@@ -32,6 +32,8 @@ showView();
 const byId = (id) => document.getElementById(id);
 const connect = byId("connect");
 const disconnect = byId("disconnect");
+const captureSave = byId("capture-save");
+const serialCapture = new SerialCapture();
 const demo = byId("demo");
 const wifi = byId("wifi");
 const status = byId("status");
@@ -149,6 +151,25 @@ function downloadAutonomyEvidence(csv) {
   const anchor = document.createElement("a"); anchor.href = url; anchor.download = "A-CAR_autonomy_1m.csv";
   document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+function renderSerialCapture() {
+  const capture = serialCapture.snapshot();
+  captureSave.disabled = capture.lines === 0;
+  captureSave.textContent = capture.truncated ? "Guardar captura de prueba (límite)" : "Guardar captura de prueba";
+  captureSave.title = `${capture.lines} líneas · ${(capture.bytes / 1048576).toFixed(2)} MiB · ${capture.state === "recording" ? "capturando USB" : capture.truncated ? "captura detenida por límite" : "captura conservada"}. Límite: 32 MiB o 250000 líneas. Finales LF; no es una copia exacta de bytes. Una conexión USB nueva inicia otra captura.`;
+  Object.assign(captureSave.dataset, { captureState: capture.state, captureBytes: String(capture.bytes),
+    captureLines: String(capture.lines), captureTruncated: String(capture.truncated) });
+}
+
+function downloadSerialCapture() {
+  if (!serialCapture.lines) return;
+  const url = URL.createObjectURL(new Blob([serialCapture.log()], { type: "text/plain;charset=utf-8" }));
+  const anchor = document.createElement("a"); anchor.href = url; anchor.download = serialCapture.filename();
+  document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  renderSerialCapture();
+}
+captureSave.addEventListener("click", downloadSerialCapture);
+renderSerialCapture();
 
 async function writeRemoteCommand(wire, command) {
   const boundPort = serialPort, token = serialConnectionToken;
@@ -928,6 +949,9 @@ function createSerialReceiver() {
   usbBridge?.stop();
   usbBridge = startEspNowTelemetry(snapshotCallbacks("espnow"));
   return lineReader(line => {
+    // Capture actual inbound serial lines before JSON/protocol acceptance.
+    // Wi-Fi polling and generated demo frames never enter this receiver.
+    if (mode === "serial") { serialCapture.appendLine(line); renderSerialCapture(); }
     if (line.trimStart().startsWith("{")) {
       const result = usbBridge.acceptLine(line);
       if (result.kind === "waiting") {
@@ -949,6 +973,7 @@ async function connectSerial() {
   setStatus("Selecciona el receptor USB o el puerto ST-LINK", "waiting");
   let port;
   let opened = false;
+  let captureStarted = false;
   let endMessage = "Puerto desconectado";
   let endState = "idle";
   stopped = false;
@@ -960,6 +985,8 @@ async function connectSerial() {
     serialPort = port; ++serialConnectionToken;
     const decoder = new TextDecoder();
     reader = port.readable.getReader();
+    serialCapture.start({ source: "webserial", baudRate: 230400, maxLineBytes: ESP_NOW_SERIAL_LINE_BYTES });
+    captureStarted = true; renderSerialCapture();
     setMode("serial");
     const accept = createSerialReceiver();
     setStatus("Puerto USB abierto · esperando telemetría", "waiting");
@@ -976,6 +1003,7 @@ async function connectSerial() {
       endState = error.name === "NotFoundError" ? "idle" : "error";
     }
   } finally {
+    if (captureStarted) { serialCapture.stop(); renderSerialCapture(); }
     autonomyRun.disconnect(); remoteClient.setContext(null);
     serialPort = null; ++serialConnectionToken;
     await lidarWrites.catch(() => {});

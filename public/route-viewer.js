@@ -221,7 +221,9 @@ export function mountRouteViewer(container, { clock = () => performance.now(), s
     const length = route ? taughtRouteLengthMm(route.points_mm) / 1000 : 0;
     const longFirmware = controlStatus?.firmwareVersion >= 31;
     text(summary, route ? `${route.count}/32 puntos confirmados · ${length.toFixed(2)}${longFirmware ? "/200" : ""} m enseñados · regreso ${route.count ? (route.home_heading_mdeg / 1000).toFixed(1) + "°" : "sin definir"} · ${state.held ? "última ruta recibida" : "ruta del carrito"}` : "Esperando la ruta completa del carrito · los respaldos locales se conservan aparte");
-    text(firmware, controlStatus?.firmwareVersion >= 33
+    text(firmware, controlStatus?.firmwareVersion >= 34
+      ? "ESP32 34+ · requiere STM32 compatible con 264 RPM · traslado, vuelta completa y ángulo inicial · crucero 0.94 m/s (80%)."
+      : controlStatus?.firmwareVersion >= 33
       ? "ESP32 33+ · requiere STM32 de circuito compatible · traslado, vuelta completa y ángulo inicial · 0.25 m/s."
       : controlStatus?.firmwareVersion >= 32
       ? "ESP32 32 · regreso directo; circuito completo pendiente de ESP32 33 y STM32 compatible."

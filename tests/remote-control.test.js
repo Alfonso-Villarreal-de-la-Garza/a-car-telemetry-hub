@@ -44,15 +44,32 @@ test("A1 and N1 reject malformed CRC, extra fields, overflow and invalid states"
   for (const overrides of [{ state: 5 }, { flags: 64 }, { reason: 11 }, { headingMdeg: 180001 }, { xMm: 2147483648 }, { bootId: 0 }]) assert.equal(parseAutonomyFrame(n1(overrides)), null);
 });
 
-test("N1 admits fast Xbox references up to 90 RPM without changing its CRC or field contract", () => {
+test("N1 admits fast Xbox references up to 264 RPM without changing its CRC or field contract", () => {
   for (const sign of [-1, 1]) {
-    const frame = n1({ leftRpmMilli: sign * 90000, rightRpmMilli: -sign * 90000 });
-    assert.equal(parseAutonomyFrame(frame).leftRpmMilli, sign * 90000);
-    assert.equal(parseAutonomyFrame(frame).rightRpmMilli, -sign * 90000);
+    const frame = n1({ leftRpmMilli: sign * 264000, rightRpmMilli: -sign * 264000 });
+    assert.equal(parseAutonomyFrame(frame).leftRpmMilli, sign * 264000);
+    assert.equal(parseAutonomyFrame(frame).rightRpmMilli, -sign * 264000);
     assert.equal(parseAutonomyFrame(frame.replace(/.$/, "Z")), null);
   }
-  for (const changes of [{ leftRpmMilli: 90001 }, { leftRpmMilli: -90001 },
-    { rightRpmMilli: 90001 }, { rightRpmMilli: -90001 }]) assert.equal(parseAutonomyFrame(n1(changes)), null);
+  for (const changes of [{ leftRpmMilli: 264001 }, { leftRpmMilli: -264001 },
+    { rightRpmMilli: 264001 }, { rightRpmMilli: -264001 }]) assert.equal(parseAutonomyFrame(n1(changes)), null);
+});
+
+test("high-reference N1 observations cannot grant a run lease or renew stale supervision", async () => {
+  const h = harness();
+  assert.equal(h.run.accept(n1({ flags: 0, leftRpmMilli: 264000, rightRpmMilli: 264000 })), true);
+  await assert.rejects(h.run.start(), /Calibra la IMU/);
+  assert.equal(h.run.accept(n1({ sequence: 2, state: 1, leftRpmMilli: 264000, rightRpmMilli: 264000 })), true);
+  assert.equal(h.run.active, false);
+  assert.equal(h.client.ownsHeartbeat(), false);
+  assert.equal(h.intervals.size, 0);
+  assert.match(h.run.startProblem(), /ya está activa/);
+  h.advance(600);
+  assert.equal(h.run.fresh(), false);
+  assert.equal(h.run.presentation().record.leftRpmMilli, 264000);
+  await h.run.heartbeat();
+  assert.equal(h.writes.length, 0);
+  h.advance(5000);assert.equal(h.run.presentation(), null);
 });
 
 test("remote command gates require real fresh source and current disarmed standstill for configuration", async () => {

@@ -229,6 +229,20 @@ test("observational LB text holds five seconds through radio jitter without gran
   } finally { h.viewer.destroy(); }
 });
 
+test("264 RPM running observations stay visible for five seconds and add no movement action", () => {
+  const h = harness();
+  try {
+    h.viewer.acceptRoute(route({ count: 2, points_mm: [[0, 0], [500, 0]], age_ms: 0 }));
+    h.viewer.acceptStatus(observedStatus({ firmwareVersion: 34 }));
+    assert.equal(h.viewer.acceptAutonomy(navWire(10, { state: 1, left: 264000, right: -264000 })), true);
+    const notice = h.get('route-readiness').textContent;assert.match(notice, /Recorrido Xbox en curso/);
+    assert.equal(h.viewer.acceptAutonomy(navWire(11, { state: 1, left: 264001 })), false);
+    for (const now of [500, 600, 1200, 3000, 4999]) { h.now(now);assert.equal(h.get('route-readiness').textContent, notice); }
+    h.now(5000);assert.match(h.get('route-readiness').textContent, /confirmando condiciones.*no autorizan/);
+    assert.deepEqual(h.all().filter(n => n.tag === 'button').map(n => n.textContent), ['Ajustar vista', '+', '−']);
+  } finally { h.viewer.destroy(); }
+});
+
 test("clear and a new X retire old LB rejection without replaying repeated pad or W1", () => {
   const h = harness(), rejected = observedStatus(); rejected.manual.pad = [0, 0, 16, 4, 80, 24, 0, 10];
   try {
@@ -271,6 +285,10 @@ test("missing or old ESP version shows a firmware warning and never claims expan
     assert.match(h.get('route-firmware').textContent, /33\+/);
     assert.match(h.get('route-firmware').textContent, /requiere STM32 de circuito compatible/);
     assert.match(h.get('route-firmware').textContent, /traslado, vuelta completa/);
+    assert.match(h.get('route-firmware').textContent, /0\.25 m\/s/);
+    h.viewer.acceptStatus(observedStatus({ firmwareVersion: 34 }));
+    assert.match(h.get('route-firmware').textContent, /34\+.*STM32 compatible con 264 RPM/);
+    assert.match(h.get('route-firmware').textContent, /crucero 0\.94 m\/s \(80%\)/);
   } finally { h.viewer.destroy(); }
 });
 
