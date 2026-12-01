@@ -99,7 +99,10 @@ fuente, arranque, referencia o conexión siguen deteniendo la grabación.
 El ensayo estático del 1 de diciembre, con carrito v38 y receptor v7, guardó
 un mapa de 12 nubes por ESP-NOW, sin USB en el carrito. Pasaron las 375 pruebas
 de GUI. Esto valida el flujo de creación/guardado estático; el mapeo mientras
-se conduce con Xbox y la precisión móvil siguen pendientes de ensayo.
+se conduce con Xbox se comprobó después en un avance lento: se guardó un mapa
+de 128 nubes totales, contando reposo y recorrido. Las cuatro ruedas dieron
+realimentación y no se registraron fallos en esa ventana. No se midió la
+distancia física, por lo que la precisión móvil sigue pendiente de evaluación.
 
 Estos controles no equivalen a precisión física de 50 mm. Los timestamps son
 observados por el parser y no compensan cada rayo. El mapa sigue siendo una
