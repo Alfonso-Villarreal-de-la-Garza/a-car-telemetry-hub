@@ -126,7 +126,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   const confirmLabel = make("label", null, undefined, { class: "mount-confirm", for: "map-mount-confirm" });
   const confirmed = make("input", "map-mount-confirm", undefined, { type: "checkbox" });
   confirmLabel.append(confirmed, doc.createTextNode("Verifiqué este montaje para el ensayo. Cambiar valores exige volver a confirmarlo.")); setupDialog.append(confirmLabel);
-  const setupNote = make("p", "map-setup-note", "Crear requiere posición y escaneo recientes. La referencia nueva sustituye la que está abierta; guarda primero la anterior.");
+  const setupNote = make("p", "map-setup-note", "Crear prepara la grabación con una posición reciente. Las nubes nuevas se validan antes de integrarlas. Guarda primero la referencia anterior.");
   setupDialog.append(setupNote);
   const setupFooter = make("footer", null), setupClose = button("map-setup-close", "Cancelar"), setupStart = button("map-setup-start", "Crear mapa");
   setupStart.classList.add("primary"); setupFooter.append(setupClose, setupStart); setupDialog.append(setupFooter);
@@ -194,12 +194,12 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   listen(name, "input", () => render());
   listen(setupStart, "click", () => attempt(() => {
     const now = clock(), snap = currentSnapshot(now);
-    if (!confirmed.checked || !scanFresh(now, snap)) throw new Error("Confirma el montaje y espera posición y escaneo recientes.");
+    if (!confirmed.checked || !snap.poseFresh || !name.value.trim()) throw new Error("Confirma el montaje, escribe un nombre y espera una posición reciente.");
     for (const id of ["map-mount-x", "map-mount-y", "map-mount-yaw"]) if (!get(id).checkValidity() || get(id).value === "") throw new Error("Revisa los valores del montaje.");
     importToken++;
     model.create(rawPose, { name: name.value.trim(), mount: { x_m: Number(get("map-mount-x").value), y_m: Number(get("map-mount-y").value), yaw_deg_ccw: Number(get("map-mount-yaw").value), confirmed: true } }, now);
     syncLocalizationMap(now); rasterKey = null; cancelPan(); setupDialog.close();
-    message("Creando referencia con escaneos nuevos. Pulsa Finalizar para congelarla.");
+    message("Grabación preparada; esperando nubes válidas. Pulsa Finalizar cuando se hayan integrado al menos tres.");
   }));
   listen(finish, "click", () => attempt(() => { importToken++; model.stop(); syncLocalizationMap(); message("Mapa fijo. El LiDAR buscará su ubicación con escaneos nuevos; guarda la referencia."); }));
   listen(compare, "click", () => attempt(() => {
@@ -484,7 +484,8 @@ export function mountMappingView(container, { clock = () => performance.now(), s
       inlierRatio: Number.isFinite(quality?.inlier_ratio) ? String(quality.inlier_ratio) : "",
     });
     // Opening setup only reads configuration; acquisition stays gated by the
-    // final action's fresh scan, fresh pose and confirmed mounting checks.
+    // final action's fresh pose and confirmed mounting checks. Every later
+    // scan still passes the model's independent freshness and motion guards.
     create.disabled = false;
     const exportReady = mapReadyForExport(snap);
     finish.disabled = snap.state !== "building" || !exportReady;
@@ -497,7 +498,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     align.hidden = !snap.map || snap.aligned;
     align.disabled = !snap.poseFresh;
     alignConfirm.disabled = !snap.poseFresh;
-    setupStart.disabled = !confirmed.checked || !available || !name.value.trim();
+    setupStart.disabled = !confirmed.checked || !snap.poseFresh || !name.value.trim();
     state.textContent = snap.map ? `${snap.map.name} · ${snap.map.scan_count} nubes · ${snap.state === "building" ? "creando" : snap.state === "comparing" ? "comparando" : "referencia fija"}` : "Sin mapa · celdas de 10 cm";
     const result = snap.comparison;
     coverage.textContent = `Cobertura ${result ? `${percent.format(result.coverage_percent)} %` : "—"}`;
@@ -506,7 +507,9 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     const fixedMap = snap.map && snap.state !== "building";
     const age = fixedMap && lastScanAt !== null ? now - lastScanAt : snap.scanAgeMs;
     const freshness = Number.isFinite(age) ? age < 500 ? "medición reciente" : `última nube · ${Math.floor(age / 1000)} s` : "sin nube reciente";
-    const base = now < messageUntil ? statusMessage : fixedMap ? `${globalState.textContent}. ${localization.reason || "La búsqueda usa solo el mapa fijo y las nubes LiDAR; no requiere alinear ruedas."}` : snap.status || "Espera posición y escaneo recientes.";
+    const base = now < messageUntil ? statusMessage : fixedMap ? `${globalState.textContent}. ${localization.reason || "La búsqueda usa solo el mapa fijo y las nubes LiDAR; no requiere alinear ruedas."}`
+      : snap.state === "building" && snap.map?.scan_count === 0 ? "Grabación preparada; esperando nubes válidas."
+        : snap.status || "Espera posición y escaneo recientes.";
     const caution = result && !result.overlap_sufficient ? " · cobertura insuficiente" : "";
     status.textContent = `${base}${snap.map ? ` · ${freshness}${caution}` : ""}`;
     status.dataset.state = now < messageUntil && statusError ? "error" : "info";
@@ -514,9 +517,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     if (!name.value.trim()) missingSetup.push("escribe el nombre");
     if (!confirmed.checked) missingSetup.push("confirma el montaje con la casilla");
     if (!snap.poseFresh) missingSetup.push("espera una posición de ruedas reciente");
-    if (lastScanAt === null || now < lastScanAt || now - lastScanAt >= 500) missingSetup.push("inicia el escaneo y espera una nube reciente");
-    else if (rawPose && lastScanBoot !== rawPose.boot_id) missingSetup.push("espera posición y nube del mismo arranque");
-    setupNote.textContent = missingSetup.length ? `Para crear: ${missingSetup.join("; ")}.` : "Todo listo. Crear sustituye el mapa abierto; guarda primero la referencia anterior.";
+    setupNote.textContent = missingSetup.length ? `Para crear: ${missingSetup.join("; ")}.` : "Todo listo para preparar la grabación. Las nubes nuevas se validarán antes de integrarse. Crear sustituye el mapa abierto; guarda primero la referencia anterior.";
     draw(snap, localization, now);
   }
   function resize() {

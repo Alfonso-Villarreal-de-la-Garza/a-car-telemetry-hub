@@ -1,13 +1,13 @@
 import { parseLidarFrame } from "./lidar.js";
 import { parsePoseFrame } from "./navigation.js";
-import { decodeRemoteWire, REMOTE_OP, REMOTE_MAX_AGE_MS, remoteIdentityProblem } from "./remote-control.js";
+import { decodeRemoteWire, REMOTE_OP, REMOTE_MAX_AGE_MS, REMOTE_LIDAR_STATUS_MAX_AGE_MS, remoteIdentityProblem } from "./remote-control.js";
 
 const uint32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 const newer = (a, b) => a !== b && ((a - b) >>> 0) < 0x80000000;
 const age = value => Number.isFinite(value) && value >= 0 && value <= 10000;
 const encoder = new TextEncoder();
 export const LIDAR_RADIO_MAX_LINE_BYTES = 2400;
-export const LIDAR_STATUS_FRESH_MS = 1000;
+export const LIDAR_STATUS_FRESH_MS = REMOTE_LIDAR_STATUS_MAX_AGE_MS;
 export const LIDAR_RENEW_MS = 1000;
 
 export function parseLidarStatus(line) {
@@ -148,7 +148,7 @@ export class WirelessLidarControl {
     entry.reject(new Error(message)); return true;
   }
   waitForFreshCore(binding, { renewing = false, owner = null } = {}) {
-    // Wait for a genuinely newer core. Never alter its age or the send guard.
+    // Wait for genuinely fresh evidence; no timestamp or send guard is changed.
     const deadline = this.clock() + (renewing ? 500 : 1500);
     return new Promise((resolve, reject) => {
       const entry = { timer: null, reject };
@@ -166,13 +166,17 @@ export class WirelessLidarControl {
         if (!Number.isFinite(now) || now >= deadline) return finish("No llegó telemetría reciente para el LiDAR; vuelve a intentarlo.");
         if (!renewing && (!this.statusFresh(now) || !(this.status.flags & 1) || (this.status.flags & 6)))
           return finish("Cambió el estado del LiDAR mientras se esperaba telemetría.");
-        const problem = renewing ? remoteIdentityProblem(context, now) : this.client.problem({ disarmed: true });
+        if (renewing) {
+          if (this.status?.boot_id !== binding.bootId || this.status.token !== owner.token || (this.status.flags & 9) !== 9)
+            return finish("Cambió el permiso del sensor mientras se esperaba su estado.");
+          if (this.statusFresh(now)) return finish();
+          entry.timer = this.setTimeout(check, 20); return;
+        }
+        const problem = this.client.problem({ disarmed: true });
         if (!problem) return finish();
         // These checks only classify an expired core; the original record is
         // retained, and client.request independently checks <600 ms at send.
-        const mayWait = renewing ? Number.isFinite(context.ageMs + now - context.receivedAt) &&
-          remoteIdentityProblem({ ...context, ageMs: 0, receivedAt: now }, now) === null
-          : this.client.configurationMayWait();
+        const mayWait = this.client.configurationMayWait();
         if (!mayWait) return finish(problem);
         entry.timer = this.setTimeout(check, 20);
       };
@@ -221,9 +225,14 @@ export class WirelessLidarControl {
       this.release("Escaneo sin renovación: se detendrá por su supervisión de 3 s."); return;
     }
     try {
-      if (remoteIdentityProblem(context, this.clock())) await this.waitForFreshCore(context, { renewing: true, owner });
-      if (this.owner !== owner || this.hidden) return;
-      await this.client.request(REMOTE_OP.LIDAR_RENEW, { a: owner.token }, { track: false });
+      // The independent sensor lease uses its own live L4 witness. Stale
+      // wheel/PID publications cannot renew motors or prevent sensor renewal.
+      if (!this.statusFresh()) await this.waitForFreshCore(context, { renewing: true, owner });
+      if (!this.statusFresh() || this.status.token !== owner.token || (this.status.flags & 9) !== 9)
+        throw new Error("Espera el estado LiDAR reciente de este permiso.");
+      await this.client.request(REMOTE_OP.LIDAR_RENEW, { a: owner.token }, { track: false,
+        sensorLease: { status: { ...this.status }, statusAt: this.statusAt,
+          carSession: owner.carSession, clientSession: this.client.clientSession } });
       if (this.owner === owner) this.schedule();
     } catch (error) { if (this.owner === owner) this.release(`Escaneo sin renovación: ${error.message}`); }
   }

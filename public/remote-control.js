@@ -4,6 +4,7 @@ export const REMOTE_OP = Object.freeze({ PID: 1, START: 2, STOP: 3, HEARTBEAT: 4
 const configurationOps = [1, 5, 6, 7, 8, 9, 10, 12];
 const startsMotion = op => op === REMOTE_OP.START || op === REMOTE_OP.PATH_START;
 export const REMOTE_MAX_AGE_MS = 600;
+export const REMOTE_LIDAR_STATUS_MAX_AGE_MS = 1000;
 export const REMOTE_GAIN_MIN = 0;
 export const REMOTE_GAIN_MAX = 10;
 export const PID_GAIN_KEYS = Object.freeze(["kp", "ki", "kd"]);
@@ -86,12 +87,32 @@ export function parseRemoteAck(line) {
   const [clientSession, request, op, status, bootId, detail] = value;
   return { clientSession, request, op, status, bootId, detail };
 }
-export function remoteIdentityProblem(context, now) {
+function remoteSessionProblem(context) {
   if (!context || context.source !== "espnow" || context.connected !== true) return "Conecta el receptor ESP-NOW por USB.";
   if (![context.carSession, context.bootId].every(value => uint32(value) && value !== 0) || !uint32(context.telemetrySequence))
     return "Espera la identificación del carrito y del STM32.";
+  return null;
+}
+export function remoteIdentityProblem(context, now) {
+  const bindingProblem = remoteSessionProblem(context);
+  if (bindingProblem) return bindingProblem;
   const age = context.ageMs + now - context.receivedAt;
   if (!Number.isFinite(now) || !Number.isFinite(age) || age < 0 || age >= REMOTE_MAX_AGE_MS) return "Espera telemetría nueva de menos de 600 ms.";
+  return null;
+}
+export function remoteLidarRenewalProblem(context, now, proof, token, clientSession) {
+  const bindingProblem = remoteSessionProblem(context);
+  if (bindingProblem) return bindingProblem;
+  const status = proof?.status;
+  if (!proof || proof.carSession !== context.carSession || proof.clientSession !== clientSession ||
+      !status || status.boot_id !== context.bootId || !uint32(status.seq) || !status.seq ||
+      !uint32(status.time_ms) || !uint32(status.probe) || !status.probe ||
+      !uint32(status.flags) || status.flags > 15 || (status.flags & 9) !== 9 ||
+      !uint32(token) || !token || status.token !== token)
+    return "Espera el estado LiDAR de esta sesión y su permiso activo.";
+  const age = now - proof.statusAt;
+  if (!Number.isFinite(now) || !Number.isFinite(proof.statusAt) || !Number.isFinite(age) || age < 0 || age >= REMOTE_LIDAR_STATUS_MAX_AGE_MS)
+    return "Espera estado LiDAR reciente de menos de un segundo.";
   return null;
 }
 export function remoteContextProblem(context, now, { disarmed = false } = {}) {
@@ -194,7 +215,7 @@ export class RemoteCommandClient {
     // Reuse the normal live validation, ACK and PID readback path exactly once.
     this.request(entry.op, entry.args).then(entry.resolve, entry.reject);
   }
-  async request(op, { wheel = 0, a = 0, b = 0, c = 0, gains = null } = {}, { track = true } = {}) {
+  async request(op, { wheel = 0, a = 0, b = 0, c = 0, gains = null } = {}, { track = true, sensorLease = null } = {}) {
     if (this.waitingConfiguration) {
       if (op === REMOTE_OP.STOP || op === REMOTE_OP.PATH_INVALIDATE) this.cancelWaitingConfiguration(op === REMOTE_OP.STOP
         ? "Parada solicitada; configuración pendiente cancelada." : "Invalidación solicitada; configuración pendiente cancelada.");
@@ -207,7 +228,9 @@ export class RemoteCommandClient {
     const problem = op === REMOTE_OP.STOP || op === REMOTE_OP.LIDAR_STOP ? (!context?.connected || context.source !== "espnow" ? "No hay conexión USB para enviar STOP." : null)
       : op === REMOTE_OP.PATH_INVALIDATE ? remoteIdentityProblem(context, this.clock())
       : op === REMOTE_OP.HEARTBEAT ? (!this.ownsHeartbeat() ? "No existe una prueba propia de esta sesión para supervisar." : null)
-      : op === REMOTE_OP.LIDAR_RENEW ? remoteIdentityProblem(context, this.clock())
+      : op === REMOTE_OP.LIDAR_RENEW ? sensorLease
+        ? remoteLidarRenewalProblem(context, this.clock(), sensorLease, a, this.clientSession)
+        : remoteIdentityProblem(context, this.clock())
       : this.problem({ disarmed: configurationOps.includes(op) || op === REMOTE_OP.LIDAR_START });
     if (problem) throw new Error(problem);
     if (track && this.pending.size && op !== REMOTE_OP.STOP && op !== REMOTE_OP.PATH_INVALIDATE && op !== REMOTE_OP.LIDAR_STOP) throw new Error("Espera la confirmación de la orden anterior.");

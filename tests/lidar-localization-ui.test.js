@@ -224,17 +224,48 @@ test('map setup opens without live data while its final create action remains st
     assert.equal(h.get('map-setup-start').disabled, true);
     assert.match(h.get('map-setup-note').textContent, /confirma el montaje/);
     assert.match(h.get('map-setup-note').textContent, /posición de ruedas reciente/);
-    assert.match(h.get('map-setup-note').textContent, /nube reciente/);
     h.get('map-mount-confirm').checked = true; h.get('map-mount-confirm').emit('change');
     assert.equal(h.get('map-setup-start').disabled, true);
     assert.doesNotMatch(h.get('map-setup-note').textContent, /confirma el montaje/);
     h.view.setPose(pose(), 0);
-    assert.equal(h.get('map-setup-start').disabled, true);
-    h.view.acceptScan(scan(), 0);
     assert.equal(h.get('map-setup-start').disabled, false);
     h.time(500); h.view.render();
     assert.equal(h.get('map-setup-start').disabled, true);
   } finally { h.destroy(); }
+});
+
+test('preparing a map needs fresh P1 but no coincident cloud; only three later valid clouds permit finishing', () => {
+  const h = harness();
+  try {
+    h.view.setPose(pose(), 0);
+    h.get('map-mount-confirm').checked = true; h.get('map-mount-confirm').emit('change');
+    assert.equal(h.get('map-setup-start').disabled, false);
+    h.get('map-setup-start').click();
+    assert.equal(h.get('map-canvas').dataset.state, 'building');
+    assert.equal(h.get('map-canvas').dataset.scanCount, '0');
+    assert.equal(h.get('map-finish').disabled, true); assert.equal(h.get('map-save').disabled, true);
+    assert.match(h.get('map-status').textContent, /Grabación preparada; esperando nubes válidas/);
+    for (let seq = 2; seq <= 4; seq++) {
+      const now = (seq - 1) * 200; h.time(now); h.view.setPose(pose(seq), now);
+      h.view.acceptScan(scan(seq - 1), now, { ageMs: 500 });
+      assert.equal(h.get('map-canvas').dataset.scanCount, String(seq - 2), 'A stale cloud cannot fill the prepared map');
+      h.view.acceptScan(scan(seq), now);
+      assert.equal(h.get('map-canvas').dataset.scanCount, String(seq - 1));
+      assert.equal(h.get('map-finish').disabled, seq < 4);
+    }
+    h.get('map-finish').click();
+    assert.equal(h.get('map-canvas').dataset.state, 'ready');
+    assert.equal(h.get('map-save').disabled, false);
+  } finally { h.destroy(); }
+  const stale = harness();
+  try {
+    stale.view.setPose(pose(), 0); stale.time(500);
+    stale.get('map-mount-confirm').checked = true; stale.get('map-mount-confirm').emit('change');
+    assert.equal(stale.get('map-setup-start').disabled, true);
+    stale.get('map-setup-start').emit('click');
+    assert.equal(stale.get('map-canvas').dataset.state, 'empty');
+    assert.equal(stale.get('map-status').dataset.state, 'error');
+  } finally { stale.destroy(); }
 });
 
 test('a blocked browser Worker reports unavailable instead of claiming that a search is running', async () => {

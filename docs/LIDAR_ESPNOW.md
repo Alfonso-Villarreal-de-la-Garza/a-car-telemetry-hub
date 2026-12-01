@@ -24,7 +24,9 @@ demuestra que esas pruebas físicas se hayan realizado.
    La orden no habilita motores.
 4. Pulsar **Crear mapa**, indicar nombre y montaje medido del LiDAR y confirmar.
    Un montaje de cero sin medir sigue siendo una referencia provisional del
-   sensor, no una calibración del centro del chasis.
+   sensor, no una calibración del centro del chasis. Crear prepara una grabación
+   vacía; no exige que una nube coincida con el clic. Las nubes posteriores
+   deben superar las validaciones antes de incorporarse.
 5. Conducir manualmente con RB y A. Avanzar despacio y hacer pausas en los giros.
    La nube en vivo puede seguir visible aunque una vuelta sea demasiado rápida
    para incorporarla al mapa; el contador y el mensaje indican la diferencia.
@@ -40,9 +42,17 @@ a iniciarse solo. El permiso y la supervisión de los motores son independientes
 
 Si la última lectura acaba de vencer al pulsar START, la GUI espera como máximo
 1500 ms por otra lectura nueva y vuelve a validar identidad, reposo y estado
-del sensor antes de enviar una sola orden. RENEW puede esperar hasta 500 ms por
-identificación nueva, incluso durante conducción manual. Las esperas se cancelan
+del sensor antes de enviar una sola orden. RENEW usa exclusivamente un L4
+propio de menos de 1000 ms, con carrito, arranque, cliente y token coincidentes;
+puede esperar hasta 500 ms por otro L4, incluso durante conducción manual.
+START y los comandos de motores conservan su límite de 600 ms. Las esperas se cancelan
 al ocultar o desconectar la página y no amplían la vigencia de los datos.
+
+Esta renovación independiente requiere la corrección de eco del ESP32 del
+carrito 38; versiones anteriores pueden rechazarla por la edad del core aunque
+el sensor tenga estado reciente. El receptor 7 conserva una publicación LiDAR
+completa mientras espera USB, para que un estado posterior no reemplace su nube.
+La compilación y las pruebas host no equivalen a una prueba física del mapa.
 
 ## Paquetes y tiempos
 
@@ -59,7 +69,7 @@ contexto de comandos ni supervisión del Xbox.
 - L4 usa CRC16 y flags de sensor inicializado, ocupado, escaneando y control
   remoto. Iniciar exige L4 reciente y un core reciente, desarmado y sin fallos.
 - C1 reserva 14 para iniciar con token no nulo, 15 para detener y 16 para renovar
-  ese mismo token. La renovación no solicita ACK ni usa el heartbeat autónomo.
+ese mismo token. La renovación no solicita ACK ni usa el heartbeat autónomo.
 
 La GUI valida que la sesión del carrito y el arranque del STM32 coincidan con el
 core conocido. Rechaza publicaciones antiguas, sesiones retiradas, CRC inválido,

@@ -144,7 +144,7 @@ test("sensor start is ACK-bound and quiet; renewal during manual movement never 
   const starting = h.lidar.start(); assert.equal(h.lidar.owner, null);
   assert.equal(h.writes.at(-1).op, REMOTE_OP.LIDAR_START); h.ack(); await starting;
   assert.equal(h.lidar.owner.token, 123); assert.equal(h.client.ownsHeartbeat(), false);
-  h.lidar.acceptStatus(status({ seq: 2, time_ms: 1700, flags: 13, probe: 1, token: 123 }));
+  h.at(800); h.lidar.acceptStatus(status({ seq: 2, time_ms: 1700, flags: 13, probe: 1, token: 123 }));
   h.at(1000); h.core({ control: { state: 2, faults: 0, valid: 15 } }); await h.due();
   assert.deepEqual(h.writes.map(value => value.op), [14, 16]);
   assert.equal(h.client.heartbeatBinding, null); assert.equal(h.client.pending.size, 0);
@@ -153,11 +153,9 @@ test("sensor start is ACK-bound and quiet; renewal during manual movement never 
   assert.deepEqual(moving.writes, []);
 });
 
-test("lost core freshness cancels only sensor renewal and never restarts it from later status", async () => {
+test("expired LiDAR status cancels sensor renewal and later status never restarts it", async () => {
   const h = controlHarness(), start = h.lidar.start(); h.ack(); await start;
   h.at(1000); await h.due();
-  assert.notEqual(h.lidar.owner, null);
-  h.at(1500); await h.due();
   assert.equal(h.lidar.owner, null); assert.deepEqual(h.writes.map(value => value.op), [14]);
   h.core(); h.lidar.acceptStatus(status({ seq: 2, time_ms: 1800, flags: 13, probe: 1, token: 123 }));
   h.at(2000); await h.due(); assert.deepEqual(h.writes.map(value => value.op), [14]);
@@ -177,14 +175,39 @@ test("START waits for a new core at exactly 600 ms and sends one sensor request"
   assert.equal(h.lidar.owner.token, 123); assert.equal(h.client.heartbeatBinding, null);
 });
 
-test("RENEW recovers fresh identity within 500 ms while manual motion remains authorized", async () => {
+test("RENEW uses fresh owned LiDAR status while the core is stale without authorizing motors", async () => {
   const h = controlHarness(), starting = h.lidar.start(); h.ack(); await starting;
+  const owner = h.lidar.owner;
+  h.at(800); h.lidar.acceptStatus(status({ seq: 2, time_ms: 1700, flags: 13, probe: 1, token: 123 }));
+  h.at(1000); await h.due();
+  assert.deepEqual(h.writes.map(value => value.op), [14, 16]);
+  assert.equal(h.lidar.owner, owner); assert.equal(h.client.heartbeatBinding, null);
+  assert.equal(h.client.context.receivedAt, 0);
+  await assert.rejects(h.client.request(REMOTE_OP.START), /600 ms/);
+  assert.deepEqual(h.writes.map(value => value.op), [14, 16]);
+});
+
+test("RENEW waits for a new L4 without re-aging the expired status or the core", async () => {
+  const h = controlHarness(), starting = h.lidar.start(); h.ack(); await starting;
+  h.lidar.acceptStatus(status({ seq: 2, time_ms: 1700, flags: 13, probe: 1, token: 123 }));
   const owner = h.lidar.owner;
   h.at(1000); await h.due();
   assert.equal(h.lidar.owner, owner); assert.deepEqual(h.writes.map(value => value.op), [14]);
-  h.at(1020); h.core({ control: { state: 2, faults: 0, valid: 15 } }); await h.due();
+  h.at(1200); h.lidar.acceptStatus(status({ seq: 3, time_ms: 1900, flags: 13, probe: 1, token: 123 }));
+  await h.due();
+  assert.equal(h.lidar.owner, owner); assert.equal(h.client.context.receivedAt, 0);
   assert.deepEqual(h.writes.map(value => value.op), [14, 16]);
-  assert.equal(h.lidar.owner, owner); assert.equal(h.client.heartbeatBinding, null);
+});
+
+test("RENEW L4 wait expires at 500 ms and cannot restart from a later status", async () => {
+  const h = controlHarness(), starting = h.lidar.start(); h.ack(); await starting;
+  h.lidar.acceptStatus(status({ seq: 2, time_ms: 1700, flags: 13, probe: 1, token: 123 }));
+  h.at(1000); await h.due();
+  h.at(1500); h.lidar.acceptStatus(status({ seq: 3, time_ms: 1900, flags: 13, probe: 1, token: 123 }));
+  await h.due();
+  assert.equal(h.lidar.owner, null); assert.deepEqual(h.writes.map(value => value.op), [14]);
+  h.at(2000); h.core(); await h.due();
+  assert.deepEqual(h.writes.map(value => value.op), [14]);
 });
 
 test("sensor STOP and renewal coexist with PID readback and preserve an existing motor lease", async () => {
@@ -192,9 +215,10 @@ test("sensor STOP and renewal coexist with PID readback and preserve an existing
   const pid = h.client.request(REMOTE_OP.PID, { gains: { kp: .002, ki: .003, kd: 0 } }); pid.catch(() => {});
   h.client.heartbeatBinding = { carSession: 42, bootId: 91, request: 99, op: REMOTE_OP.START };
   const motorLease = h.client.heartbeatBinding;
+  h.at(800); h.lidar.acceptStatus(status({ seq: 2, time_ms: 1700, flags: 13, probe: 1, token: 123 }));
   h.at(1000); h.core(); await h.due();
   assert.equal(h.writes.at(-1).op, REMOTE_OP.LIDAR_RENEW); assert.equal(h.client.pending.size, 1);
-  h.lidar.acceptStatus(status({ seq: 2, time_ms: 1800, flags: 13, probe: 1, token: 123 }));
+  h.lidar.acceptStatus(status({ seq: 3, time_ms: 1800, flags: 13, probe: 1, token: 123 }));
   const stopping = h.lidar.stop(); assert.equal(h.writes.at(-1).op, REMOTE_OP.LIDAR_STOP);
   h.ack(); await stopping;
   assert.equal(h.client.heartbeatBinding, motorLease); assert.equal(h.client.pending.size, 1);

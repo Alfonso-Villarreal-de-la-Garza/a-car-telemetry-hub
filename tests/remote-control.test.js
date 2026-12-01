@@ -83,6 +83,50 @@ test("remote command gates require real fresh source and current disarmed stands
   assert.match(h.writes[0], /,3,0,0,0,0\*/);
 });
 
+const sensorLease = (overrides = {}) => ({
+  status: { boot_id: 42, seq: 1, time_ms: 900, flags: 13, probe: 1, token: 123, errors: 0, dropped: 0 },
+  statusAt: 900, carSession: 12, clientSession: 7, ...overrides,
+});
+
+test("only owned fresh LiDAR status can renew its sensor lease independently of stale motor telemetry", async () => {
+  for (const flags of [9, 13, 15]) {
+    const h = harness(); h.clock.now = 1000;
+    await h.client.request(REMOTE_OP.LIDAR_RENEW, { a: 123 },
+      { track: false, sensorLease: sensorLease({ status: { ...sensorLease().status, flags } }) });
+    assert.equal(h.writes.length, 1); assert.match(h.writes[0], /,16,0,123,0,0\*/);
+    assert.equal(h.client.context.receivedAt, 0); assert.equal(h.client.heartbeatBinding, null);
+    assert.equal(h.client.pending.size, 0);
+  }
+});
+
+test("LiDAR renewal rejects missing, expired or mismatched ownership proof without writing", async () => {
+  const base = sensorLease();
+  const cases = [undefined, sensorLease({ statusAt: 0 }), sensorLease({ statusAt: 1001 }),
+    sensorLease({ statusAt: null }), sensorLease({ statusAt: "900" }),
+    sensorLease({ carSession: 13 }), sensorLease({ clientSession: 8 }),
+    ...[{ boot_id: 43 }, { token: 124 }, { flags: 5 }, { seq: -1 }, { time_ms: 4294967296 }, { probe: -1 }]
+      .map(status => sensorLease({ status: { ...base.status, ...status } }))];
+  for (const proof of cases) {
+    const h = harness(); h.clock.now = 1000;
+    await assert.rejects(h.client.request(REMOTE_OP.LIDAR_RENEW, { a: 123 }, { track: false, sensorLease: proof }));
+    assert.equal(h.writes.length, 0); assert.equal(h.client.pending.size, 0);
+  }
+  for (const changed of [{ connected: false }, { source: "usb" }, { bootId: 43 }, { carSession: 13 }]) {
+    const h = harness(); h.clock.now = 1000; h.client.setContext(context({ telemetrySequence: 2, ...changed }));
+    await assert.rejects(h.client.request(REMOTE_OP.LIDAR_RENEW, { a: 123 }, { track: false, sensorLease: base }));
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test("LiDAR proof cannot bypass fresh core requirements for sensor START or motor commands", async () => {
+  for (const op of [REMOTE_OP.PID, REMOTE_OP.START, REMOTE_OP.HEARTBEAT, REMOTE_OP.LIDAR_START]) {
+    const h = harness(); h.clock.now = 1000;
+    const args = op === REMOTE_OP.PID ? { gains: { kp: .002, ki: 0, kd: 0 } } : op === REMOTE_OP.LIDAR_START ? { a: 123 } : {};
+    await assert.rejects(h.client.request(op, args, { track: false, sensorLease: sensorLease() }));
+    assert.equal(h.writes.length, 0); assert.equal(h.client.heartbeatBinding, null);
+  }
+});
+
 test("autonomy reports the actual missing prerequisite instead of a single generic mask", async () => {
   const cases = [[40, /Calibra la IMU/], [56, /Calibra la IMU/], [59, /lectura reciente/],
     [62, /posición fusionada/], [55, /Detén el carrito/], [47, /Mantén RB/]];
