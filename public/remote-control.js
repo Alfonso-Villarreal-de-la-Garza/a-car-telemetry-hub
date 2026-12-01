@@ -1,5 +1,6 @@
 export const REMOTE_OP = Object.freeze({ PID: 1, START: 2, STOP: 3, HEARTBEAT: 4, IMU_CALIBRATE: 5, NAV_ZERO: 6,
-  PATH_BEGIN: 7, PATH_POINT: 8, PATH_CONFIG: 9, PATH_COMMIT: 10, PATH_START: 11, PATH_HOME: 12, PATH_INVALIDATE: 13 });
+  PATH_BEGIN: 7, PATH_POINT: 8, PATH_CONFIG: 9, PATH_COMMIT: 10, PATH_START: 11, PATH_HOME: 12, PATH_INVALIDATE: 13,
+  LIDAR_START: 14, LIDAR_STOP: 15, LIDAR_RENEW: 16 });
 const configurationOps = [1, 5, 6, 7, 8, 9, 10, 12];
 const startsMotion = op => op === REMOTE_OP.START || op === REMOTE_OP.PATH_START;
 export const REMOTE_MAX_AGE_MS = 600;
@@ -63,7 +64,7 @@ export function bitsFloat32(value) {
 export function encodeRemoteCommand(value) {
   const fields = [value.clientSession, value.request, value.carSession, value.bootId, value.telemetrySequence,
     value.op, value.wheel ?? 0, value.a ?? 0, value.b ?? 0, value.c ?? 0];
-  if (!fields.every(uint32) || fields.slice(0, 4).some(number => number === 0) || value.op < 1 || value.op > 13 ||
+  if (!fields.every(uint32) || fields.slice(0, 4).some(number => number === 0) || value.op < 1 || value.op > 16 ||
       fields[6] > 3 || (value.op !== REMOTE_OP.PID && fields[6] !== 0)) throw new TypeError("Comando remoto no válido.");
   const [a, b, c] = fields.slice(7);
   const validPath = value.op === 7 ? a >= 2 && a <= 32 && b > 0 && c > 0
@@ -72,7 +73,8 @@ export function encodeRemoteCommand(value) {
     : value.op === 10 ? a > 0 && b >= 2 && b <= 32
     : value.op === 11 ? a > 0 && b > 0 && c === 0
     : value.op === 12 ? a <= 360000 && b > 0 && c === 0
-    : value.op === 13 ? a === 0 && b === 0 && c === 0 : true;
+    : value.op === 13 || value.op === REMOTE_OP.LIDAR_STOP ? a === 0 && b === 0 && c === 0
+    : value.op === REMOTE_OP.LIDAR_START || value.op === REMOTE_OP.LIDAR_RENEW ? a > 0 && b === 0 && c === 0 : true;
   if (!validPath) throw new RangeError("Parámetros de ruta fuera de los límites del STM32.");
   const line = remoteWire(`C1,${fields.join(",")}`);
   if (line.length > 192) throw new RangeError("Comando remoto demasiado largo.");
@@ -80,7 +82,7 @@ export function encodeRemoteCommand(value) {
 }
 export function parseRemoteAck(line) {
   const value = decodeRemoteWire(line, "A1", 6, 160);
-  if (!value || !value.every(uint32) || !value[0] || !value[1] || value[2] < 1 || value[2] > 13) return null;
+  if (!value || !value.every(uint32) || !value[0] || !value[1] || value[2] < 1 || value[2] > 16) return null;
   const [clientSession, request, op, status, bootId, detail] = value;
   return { clientSession, request, op, status, bootId, detail };
 }
@@ -196,17 +198,19 @@ export class RemoteCommandClient {
     if (this.waitingConfiguration) {
       if (op === REMOTE_OP.STOP || op === REMOTE_OP.PATH_INVALIDATE) this.cancelWaitingConfiguration(op === REMOTE_OP.STOP
         ? "Parada solicitada; configuración pendiente cancelada." : "Invalidación solicitada; configuración pendiente cancelada.");
+      else if (op === REMOTE_OP.LIDAR_STOP || op === REMOTE_OP.LIDAR_RENEW) { /* Independent sensor lease may coexist with a pending configuration. */ }
       else if (op === REMOTE_OP.HEARTBEAT && this.ownsHeartbeat())
         this.cancelWaitingConfiguration("La prueba autónoma impide cambiar la configuración.");
       else throw new Error("Espera la confirmación de la orden anterior.");
     }
     const context = this.context;
-    const problem = op === REMOTE_OP.STOP ? (!context?.connected || context.source !== "espnow" ? "No hay conexión USB para enviar STOP." : null)
+    const problem = op === REMOTE_OP.STOP || op === REMOTE_OP.LIDAR_STOP ? (!context?.connected || context.source !== "espnow" ? "No hay conexión USB para enviar STOP." : null)
       : op === REMOTE_OP.PATH_INVALIDATE ? remoteIdentityProblem(context, this.clock())
       : op === REMOTE_OP.HEARTBEAT ? (!this.ownsHeartbeat() ? "No existe una prueba propia de esta sesión para supervisar." : null)
-      : this.problem({ disarmed: configurationOps.includes(op) });
+      : op === REMOTE_OP.LIDAR_RENEW ? remoteIdentityProblem(context, this.clock())
+      : this.problem({ disarmed: configurationOps.includes(op) || op === REMOTE_OP.LIDAR_START });
     if (problem) throw new Error(problem);
-    if (track && this.pending.size && op !== REMOTE_OP.STOP && op !== REMOTE_OP.PATH_INVALIDATE) throw new Error("Espera la confirmación de la orden anterior.");
+    if (track && this.pending.size && op !== REMOTE_OP.STOP && op !== REMOTE_OP.PATH_INVALIDATE && op !== REMOTE_OP.LIDAR_STOP) throw new Error("Espera la confirmación de la orden anterior.");
     if (gains) { [a, b, c] = [gains.kp, gains.ki, gains.kd].map(float32Bits); }
     const request = this.requestNumber = (this.requestNumber + 1) >>> 0 || 1;
     const command = { clientSession: this.clientSession, request, carSession: context.carSession,

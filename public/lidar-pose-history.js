@@ -13,14 +13,16 @@ const key = (p, source) => [source, p.boot_id, p.frame_seq, p.wheel_diameter_um,
 const sameValue = (a, b) => a.x_mm === b.x_mm && a.y_mm === b.y_mm && a.heading_mdeg === b.heading_mdeg;
 
 // Historical measurements are retained for interpolation, not as fresh actuator
-// feedback. Every pose was valid and <500 ms old when first observed. No query
-// extrapolates, changes a source timestamp, or bridges a reference change.
+// feedback. Live updates are <500 ms old. Atomic radio history may include
+// older witnesses within the same two-second bound; resolve still requires a
+// latest witness <500 ms old. No query extrapolates or bridges a frame change.
 export class LidarPoseHistory {
   constructor() { this.clear(); }
   clear() { this.samples = []; this.epoch = null; this.source = null; this.lastSequence = null; this.lastTime = null; }
-  add(value, now, { ageMs = 0, source = "usb" } = {}) {
+  add(value, now, { ageMs = 0, source = "usb", historical = false } = {}) {
     const p = validatePose(value);
-    if (!p?.valid || !Number.isFinite(now) || now < 0 || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= 500 ||
+    if (!p?.valid || !Number.isFinite(now) || now < 0 || !Number.isFinite(ageMs) || ageMs < 0 ||
+        ageMs >= (historical ? LIDAR_POSE_HISTORY_MS : 500) ||
         !["usb", "wifi", "espnow"].includes(source)) return { kind: "invalid" };
     const next = key(p, source);
     if (this.epoch !== next) { this.clear(); this.epoch = next; this.source = source; }

@@ -282,12 +282,34 @@ export class LiveLidarMap {
     const pending = this.pendingScan;
     return this.ingestScan(pending.scan, now, { ageMs: now - pending.observedAt, source: pending.source, retry: true });
   }
-  ingestScan(scan, now, { ageMs = 0, source = "usb", retry = false } = {}) {
+  ingestScan(scan, now, { ageMs = 0, source = "usb", retry = false, poseWitnesses = null } = {}) {
     const reject = reason => { this.status = reason; return { kind: "rejected", reason }; };
     if (!validScan(scan) || !finiteClock(now) || !Number.isFinite(ageMs) || ageMs < 0) return reject("Escaneo no válido.");
     if (this.state !== "building" && this.state !== "comparing") return { kind: "ignored" };
     const timed = scan.duration_ms !== undefined, acquisitionAge = ageMs + (timed ? scan.duration_ms / 2 : 0);
-    if (!this.poseFresh(now) || acquisitionAge >= MAP_POSE_MAX_AGE_MS) {
+    // Radio scans carry three original P1 witnesses. They belong only to this
+    // acquisition and cannot replace the latest vehicle pose or its deadline.
+    let packetHistory = null;
+    if (poseWitnesses !== null) {
+      if (!timed || source !== "espnow" || source !== this.poseSource || !this.poseRecord?.valid ||
+          !Array.isArray(poseWitnesses) || poseWitnesses.length !== 3)
+        return reject("Escaneo inalámbrico sin una referencia P1 conocida y coherente.");
+      packetHistory = new LidarPoseHistory();
+      const scanEnd = (scan.time_ms + Math.ceil(scan.duration_ms / 2)) >>> 0;
+      for (const witness of poseWitnesses) {
+        const pose = validatePose(witness?.pose);
+        if (!pose?.valid || epoch(pose) !== epoch(this.poseRecord) || pose.boot_id !== scan.boot_id ||
+            !Number.isFinite(witness.ageMs) || witness.ageMs < 0 || witness.ageMs >= 2000 ||
+            Math.abs(witness.ageMs - ageMs - elapsed(scanEnd, pose.time_ms)) > 50)
+          return reject("Testigos P1 inalámbricos inválidos, vencidos o de otra referencia.");
+        const last = packetHistory.samples.at(-1);
+        if (last && samePose(last.pose, pose)) {
+          last.observedAt = Math.min(last.observedAt, now - witness.ageMs);
+        } else if (packetHistory.add(pose, now, { ageMs: witness.ageMs, source, historical: true }).kind !== "new")
+          return reject("Testigos P1 inalámbricos fuera de orden o contradictorios.");
+      }
+    }
+    if ((!this.poseFresh(now) && !packetHistory) || acquisitionAge >= MAP_POSE_MAX_AGE_MS) {
       if (timed) this.pendingScan = null;
       return reject("Esperando escaneo y posición recientes; la última lectura solo se conserva para mostrar.");
     }
@@ -317,9 +339,10 @@ export class LiveLidarMap {
         this.activeStream = stream;
       }
       const ranges = scan.distances.filter(q2 => q2 > 0 && q2 <= 48000);
-      timedMatch = this.poseHistory.resolve(scan, now, { source, maximumRangeM: ranges.length ? Math.max(...ranges) / 4000 : 0,
+      timedMatch = (packetHistory || this.poseHistory).resolve(scan, now, { source, maximumRangeM: ranges.length ? Math.max(...ranges) / 4000 : 0,
         mountRadiusM: Math.hypot(this.map.mount.x_m, this.map.mount.y_m) });
       if (timedMatch.kind === "pending") {
+        if (packetHistory) return reject("Los testigos P1 no cubren el cierre de la nube inalámbrica; no se extrapola.");
         if (!retry) this.pendingScan = { scan: { ...scan, distances: [...scan.distances] }, source, observedAt: now - ageMs };
         this.status = timedMatch.reason; return { kind: "pending", reason: timedMatch.reason };
       }

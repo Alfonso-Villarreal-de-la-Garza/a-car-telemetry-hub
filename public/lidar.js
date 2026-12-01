@@ -41,8 +41,8 @@ export class LidarTracker {
     this.epoch = null; this.retiredBoots = []; this.pending = null;
     this.lastStarted = null; this.record = null; this.receivedAt = null;
   }
-  accept(line, now) {
-    if (!Number.isFinite(now)) return { kind: "invalid" };
+  accept(line, now, { ageMs = 0 } = {}) {
+    if (!Number.isFinite(now) || !Number.isFinite(ageMs) || ageMs < 0 || ageMs >= LIDAR_HOLD_MS) return { kind: "invalid" };
     if (this.pending && (now < this.pending.receivedAt || now - this.pending.receivedAt >= LIDAR_ASSEMBLY_MS)) this.pending = null;
     const frame = parseLidarFrame(line);
     if (!frame) return { kind: "invalid" };
@@ -67,7 +67,7 @@ export class LidarTracker {
       }
       if (this.lastStarted && (!newer(frame.seq, this.lastStarted.seq) || !newer(frame.time_ms, this.lastStarted.time_ms))) return { kind: "old" };
       this.lastStarted = { seq: frame.seq, time_ms: frame.time_ms };
-      this.pending = { ...frame, parts: [frame.distances], receivedAt: now };
+      this.pending = { ...frame, parts: [frame.distances], receivedAt: now - ageMs };
       return { kind: "pending" };
     }
     const pending = this.pending;

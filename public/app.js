@@ -6,6 +6,7 @@ import { createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadi
 import { ImuTracker, parseImuFrame } from "./imu.js";
 import { ESP_NOW_SERIAL_LINE_BYTES, parseEspNowEnvelope, startEspNowTelemetry } from "./espnow.js";
 import { LidarTracker, LidarCommandGate, mountLidarView } from "./lidar.js";
+import { EspNowLidarReceiver, WirelessLidarControl } from "./espnow-lidar.js";
 import { mountMappingView } from "./mapping-ui.js";
 import { RemoteCommandClient, REMOTE_OP } from "./remote-control.js";
 import { AutonomyRun, mountAutonomyView } from "./autonomy-ui.js";
@@ -103,6 +104,24 @@ let remoteQueued = 0;
 let wirelessCaptionState = null;
 const remoteClient = new RemoteCommandClient({ write: writeRemoteCommand, clock: () => performance.now(),
   onChange: renderRemoteControls, setTimeoutImpl: setTimeout, clearTimeoutImpl: clearTimeout });
+const wirelessLidar = new WirelessLidarControl(remoteClient, { onChange: renderLidar, clock: () => performance.now(),
+  setTimeoutImpl: setTimeout, clearTimeoutImpl: clearTimeout });
+const lidarRadio = new EspNowLidarReceiver({
+  clock: () => performance.now(),
+  onStatus(record, ageMs) { wirelessLidar.acceptStatus(record, ageMs); renderLidar(); },
+  onScan(parts, poseWitnesses, ageMs) {
+    if (mode !== "serial" || !serialBridgeActive) return;
+    const now = performance.now();
+    for (const part of parts) {
+      const result = lidar.accept(part, now, { ageMs });
+      if (result.kind === "scan") mappingView.acceptScan(result.scan, now, {
+        ageMs: now - lidar.receivedAt, source: "espnow", poseWitnesses,
+      });
+    }
+    renderLidar();
+  },
+  onReset() { clearLidar(false); },
+});
 const autonomyRun = new AutonomyRun(remoteClient, { clock: () => performance.now(), onChange: renderRemoteControls,
   setIntervalImpl: setInterval, clearIntervalImpl: clearInterval });
 const autonomyView = mountAutonomyView(pidView?.autonomyContainer, { run: autonomyRun,
@@ -187,8 +206,11 @@ async function writeRemoteCommand(wire, command) {
   try { await job; } finally { remoteQueued--; }
 }
 
-document.addEventListener?.("visibilitychange", () => autonomyRun.setHidden(document.visibilityState !== "visible"));
-window.addEventListener("pagehide", () => autonomyRun.setHidden(true));
+document.addEventListener?.("visibilitychange", () => {
+  const hidden = document.visibilityState !== "visible";
+  autonomyRun.setHidden(hidden); wirelessLidar.setHidden(hidden);
+});
+window.addEventListener("pagehide", () => { autonomyRun.setHidden(true); wirelessLidar.setHidden(true); });
 setInterval(renderRemoteControls, 100);
 
 function renderLidar() {
@@ -196,11 +218,16 @@ function renderLidar() {
   const range = Number(byId("lidar-range").value) || 12;
   lidarView.render(view, range);
   const direct = mode === "serial" && !serialBridgeActive && serialPort !== null;
-  const ready = direct && lidarGate.ready(now) && !lidarWriting;
-  const canStop = direct && lidarGate.canStop(now) && !lidarWriting;
+  const radio = mode === "serial" && serialBridgeActive && serialPort !== null;
+  const ready = radio ? wirelessLidar.canStart() : direct && lidarGate.ready(now) && !lidarWriting;
+  const canStop = radio ? wirelessLidar.canStop() : direct && lidarGate.canStop(now) && !lidarWriting;
   const mappingProfile = lidarGate.target === "autonomous-lidar";
   byId("lidar-start").disabled = !ready; byId("lidar-stop").disabled = !canStop;
-  byId("lidar-command-status").textContent = lidarCommandMessage || (mappingProfile
+  byId("lidar-start").textContent = radio ? "Escanear inalámbrico" : "Escanear 60 s";
+  byId("lidar-command-status").textContent = radio ? wirelessLidar.notice || (wirelessLidar.statusFresh()
+    ? ready ? "LiDAR por ESP-NOW · inicia detenido y conduce despacio para mapear"
+      : "LiDAR por ESP-NOW · estado reciente; para iniciar, detén y desarma el carrito"
+    : "Esperando capacidad y estado LiDAR recientes del carrito") : lidarCommandMessage || (mappingProfile
     ? ready ? "LiDAR por ST-LINK · inicio en reposo · mapeo lento con poses sincronizadas"
       : "LiDAR por ST-LINK · detén y desarma el carrito para iniciar otro escaneo"
     : ready ? "Escaneo USB · motores bloqueados"
@@ -211,8 +238,9 @@ function renderLidar() {
   mappingView.render(now);
 }
 
-function clearLidar() {
-  lidar.disconnect(); lidarGate.disconnect(); mappingView.disconnect(); lidarCommandMessage = ""; renderLidar();
+function clearLidar(resetRadio = true) {
+  lidar.disconnect(); lidarGate.disconnect(); if (resetRadio) lidarRadio?.disconnect(); wirelessLidar?.disconnect();
+  mappingView.disconnect(); lidarCommandMessage = ""; renderLidar();
 }
 
 // The map receives the original source-aged P1 sample, never a refreshed copy
@@ -225,6 +253,12 @@ function updateMappingPose(now = performance.now()) {
 }
 
 async function sendLidarCommand(operation) {
+  if (mode === "serial" && serialBridgeActive) {
+    try { await (operation === "live" ? wirelessLidar.start() : wirelessLidar.stop()); }
+    catch (error) { wirelessLidar.notice = error.message; }
+    finally { renderLidar(); }
+    return;
+  }
   const boundPort = serialPort, token = serialConnectionToken;
   const job = lidarWrites.catch(() => {}).then(async () => {
     const command = lidarGate.command(operation, performance.now());
@@ -896,6 +930,7 @@ function snapshotCallbacks(source) {
         receivedAt: timing.receivedAt, ageMs: timing.ageMs, control: parseControlFrame(snapshot.lines[1]), manual: snapshot.manual,
         firmwareVersion: snapshot.boot?.esp_version };
       remoteClient.setContext(context);
+      lidarRadio.setContext(context);
       waypointEditor.acceptStatus?.(context, timing.ageMs ?? 0);
       renderRemoteControls();
     },
@@ -944,6 +979,7 @@ function snapshotCallbacks(source) {
     },
     onReset() {
       autonomyRun.disconnect(); remoteClient.setContext(null);
+      lidarRadio.setContext(null);
       mappingView.disconnect();
       resetLocalReferences(); lastWheelSnapshot = null; clearReadings(); clearSensors();
       waypointEditor.onSourceDisconnect(); waypointEditor.clearPosePresentation?.(); renderOdometry();
@@ -960,6 +996,8 @@ function createSerialReceiver() {
     // Wi-Fi polling and generated demo frames never enter this receiver.
     if (mode === "serial") { serialCapture.appendLine(line); renderSerialCapture(); }
     if (line.trimStart().startsWith("{")) {
+      const lidarResult = lidarRadio.acceptLine(line);
+      if (lidarResult.kind !== "invalid") return;
       const result = usbBridge.acceptLine(line);
       if (result.kind === "waiting") {
         const envelope = parseEspNowEnvelope(line);
@@ -1093,6 +1131,7 @@ demo.addEventListener("click", startDemo);
 disconnect.addEventListener("click", async () => {
   if (reader) {
     if (autonomyRun.active && autonomyRun.ownsRunLease()) await autonomyRun.stop("Cierre USB solicitado: parada enviada; vuelve a iniciar manualmente.");
+    if (wirelessLidar.owner && wirelessLidar.canStop()) await wirelessLidar.stop().catch(() => {});
     stopped = true;
     setMode("closing");
     clearTimeout(staleTimer);

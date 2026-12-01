@@ -2,13 +2,19 @@
 
 La pestaña **LiDAR → Mapa LiDAR** permite crear, guardar y cargar una cuadrícula de ocupación. Con un mapa fijo cargado, busca automáticamente la posición y orientación del **sensor LiDAR** comparando nubes nuevas con las superficies guardadas. No necesita colocar el carrito en el origen ni confirmar manualmente una pose inicial.
 
-La interfaz sigue blanca y sin scroll. Encoders e IMU conservan Navegación; Waypoints conserva el editor de rutas.
+La interfaz sigue blanca y sin scroll. Encoders e IMU conservan Navegación; Waypoints conserva el visor de rutas.
+
+La integración inalámbrica nueva se describe en [LiDAR por ESP-NOW](LIDAR_ESPNOW.md).
+Usa un canal separado con poses originales asociadas a cada nube, conserva las
+edades de los datos y no modifica la autorización del mando. La conexión directa
+USB descrita abajo sigue disponible para banco; las observaciones históricas no
+certifican por sí solas la nueva convivencia inalámbrica.
 
 ## Candidato USB L2 — 30 de noviembre de 2026
 
 El perfil STM32 **`autonomous-lidar`** añade adquisición LiDAR al firmware de manejo, sin activar motores al iniciar un escaneo. La GUI lo identifica exclusivamente como `4DRV8874_AUTONOMOUS_LIDAR`. **Escanear 60 s** exige identidad reciente, control desarmado, salidas en cero y ruedas quietas; **Detener LiDAR** sigue disponible con identidad válida reciente aunque el carrito esté moviéndose. Ninguno de estos comandos arma motores.
 
-Esta ampliación funciona por **USB ST-LINK directo**, observado como COM8, a 230400 baudios. El receptor COM10 continúa sirviendo la telemetría ESP-NOW habitual, pero **todavía no transporta nubes LiDAR**. La ampliación no modifica las ganancias ni añade corrección LiDAR a Pure Pursuit.
+La primera ampliación se comprobó por **USB ST-LINK directo**, observado como COM8, a 230400 baudios. El receptor de entonces solo transportaba la telemetría ESP-NOW habitual. El nuevo contrato inalámbrico añade las nubes por separado; necesita firmware compatible en STM32, ESP32 del carrito y receptor. No modifica las ganancias ni añade corrección LiDAR a Pure Pursuit.
 
 ### Tiempo del escaneo y asociación con P1
 
@@ -42,12 +48,12 @@ La captura USB real solicitada de diez segundos entregó **108 partes L2 válida
 
 Esta captura confirma recepción y formato, **no precisión de distancia ni plazos de entrega del host**: el registro no contiene tiempos de llegada por línea. La cadencia de aproximadamente 4.64 nubes/s se calcula exclusivamente con los timestamps del STM32, entre la primera y última nube completa. El contador del enlace de control ya era uno y no aumentó durante la captura; no se confunde con los cero errores de la UART del LiDAR.
 
-**La IMU sigue sin estar disponible después del encendido en frío**: se observaron `flags=0`, calibración 0, fallo 2 y SDA en bajo. Por ello P1 permaneció inválida. Los puntos LiDAR pueden mostrarse independientemente, pero **crear y acumular un mapa mediante P1 permanece bloqueado** hasta recuperar el bus y calibrar. No se ha validado todavía un mapa móvil físico ni SLAM. El análisis local está en `build/lidar-mapping-20261130/live-10s-analysis.json` del repositorio de firmware.
+**En esa primera captura la IMU no estaba disponible**: se observaron `flags=0`, calibración 0, fallo 2 y SDA en bajo, por lo que P1 fue inválida. Una sesión posterior recuperó el bus mediante RETRY explícito y completó la calibración con P1 válida. Esto no certifica todos los encendidos futuros: crear un mapa sigue exigiendo una referencia válida y reciente. No se ha validado todavía un mapa móvil físico ni SLAM. El análisis local original está en `build/lidar-mapping-20261130/live-10s-analysis.json` del repositorio de firmware.
 
 ## Localizar en un mapa cargado
 
 1. Abrir `http://127.0.0.1:8766/#lidar` en Chrome o Edge.
-2. Conectar el **ST-LINK de la NUCLEO**, a 230400 baudios. Las nubes L1 necesitan USB directo; el receptor ESP-NOW todavía no las transporta.
+2. Conectar el **ST-LINK de la NUCLEO**, a 230400 baudios, para la prueba USB. Para el canal inalámbrico, seleccionar el receptor ESP32 y seguir [su procedimiento](LIDAR_ESPNOW.md); L1 sigue siendo exclusivamente de banco.
 3. Pulsar **Cargar mapa** y elegir **Último guardado** o un archivo JSON.
 4. Con el rotor libre y el carrito inmóvil, pulsar **Escanear 60 s**. El perfil diagnóstico mantiene bloqueadas las cuatro salidas de motores.
 5. Esperar **Localizado** en **Posición en mapa · LiDAR**. X, Y y Giro usan las coordenadas originales del archivo. El marcador morado y su nube corresponden a la estimación aceptada.

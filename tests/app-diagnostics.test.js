@@ -8,6 +8,7 @@ import { NavigationRecorder, validatePose } from "../public/navigation.js";
 import * as imuProtocol from "../public/imu.js";
 import * as espNowProtocol from "../public/espnow.js";
 import * as lidarProtocol from "../public/lidar.js";
+import * as lidarRadioProtocol from "../public/espnow-lidar.js";
 import * as remoteProtocol from "../public/remote-control.js";
 import { AutonomyRun } from "../public/autonomy-ui.js";
 import { PursuitRun } from "../public/pursuit-ui.js";
@@ -59,7 +60,7 @@ function harness({ navigation = null, waypoint = null, imuCommitRejected = false
   const timers = new Map();
   const setTimer = (callback, delay = 0) => { const id = nextTimer++; timers.set(id, { callback, due: clock.now + delay }); return id; };
   const dependencies = {
-    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, ...remoteProtocol, AutonomyRun, PursuitRun,
+    ...telemetry, ...diagnostics, ...imuProtocol, ...espNowProtocol, ...lidarProtocol, ...lidarRadioProtocol, ...remoteProtocol, AutonomyRun, PursuitRun,
     mountPursuitControls() { return { render() {} }; },
     mountAutonomyView() { return { render() {} }; },
     createViewReference, PRESENTATION_MAX_AGE_MS, presentationAge, rawHeadingToView, rawToView, directWifiUrl, wirelessManualCaption, parseWirelessSnapshot,
@@ -260,6 +261,40 @@ function pidEnvelope(sequence, { time = 1000 + sequence * 200, age = 0, transpor
     snapshot: { schema: 1, session, sequence, age_ms: age, lines: lines(time), boot: { esp_session: session, stm_boot_id: bootId },
       manual: { connected: false, ble_guard: true, permission: 0, stm_state: 0, faults: 0, valid: 15, reason: 1, ack_age: 0 } } }) + "\n";
 }
+
+test("actual app demultiplexes ESP-NOW LiDAR without renewing PID/core or latest displayed navigation", () => {
+  const h = harness(), writes = [];
+  h.api.prepareLidarPort({ writable: { getWriter() { return { async write(bytes) { writes.push(new TextDecoder().decode(bytes)); }, releaseLock() {} }; } } });
+  const receive = h.api.createSerialReceiver(); h.clock.now = 1000;
+  receive(pidEnvelope(50, { time: 1000 }));
+  const before = h.api.remoteClient.context, pidUpdates = h.captures.pidUpdates;
+  const navigationCalls = h.captures.navigation.length;
+  const packet = { bridge: "espnow-lidar", receiver_session: 99, car_session: 42,
+    publication_sequence: 1, transport_age_ms: 100,
+    lidar: { kind: "status", wire: remoteProtocol.remoteWire("L4,91,1,1000,1,0,0,0,0").trim(), age_ms: 20 } };
+  receive(JSON.stringify(packet) + "\n");
+  assert.equal(h.get("lidar-start").disabled, false);
+  assert.equal(h.get("lidar-start").textContent, "Escanear inalámbrico");
+  packet.publication_sequence++;
+  packet.lidar = { kind: "scan", age_ms: 20, parts: [0, 1, 2].map(part => remoteProtocol.remoteWire(
+    `L2,91,1,1,950,100,${part},3,${part * 60},60,${"0FA0".repeat(60)}`).trim()),
+    poses: [900, 950, 1000].map((time, index) => ({ wire: remoteProtocol.remoteWire(
+      `P1,91,1,${10 + index},${time},1,0,0,0,68000,200000`).trim(), age_ms: 120 - 50 * index })) };
+  receive(JSON.stringify(packet) + "\n");
+  assert.equal(h.captures.mappingScans.length, 1);
+  const observation = h.captures.mappingScans[0];
+  assert.equal(observation.scan.time_ms, 950); assert.equal(observation.options.source, "espnow");
+  assert.equal(observation.options.ageMs, 120);
+  assert.deepEqual(observation.options.poseWitnesses.map(entry => entry.ageMs), [220, 170, 120]);
+  assert.equal(h.api.remoteClient.context, before); assert.equal(h.captures.pidUpdates, pidUpdates);
+  assert.equal(h.captures.navigation.length, navigationCalls);
+  receive(JSON.stringify(packet) + "\n"); assert.equal(h.captures.mappingScans.length, 1);
+  packet.receiver_session = 100; packet.publication_sequence = 1;
+  receive(JSON.stringify(packet) + "\n"); assert.equal(h.captures.mappingScans.length, 2);
+  packet.receiver_session = 99; packet.publication_sequence = 3;
+  receive(JSON.stringify(packet) + "\n"); assert.equal(h.captures.mappingScans.length, 2, "display reset must not erase retired radio receiver history");
+  assert.deepEqual(writes, []);
+});
 
 test("ESP-NOW PID presentation holds through waiting for exactly five source-aged seconds without reviving duplicates", () => {
   const h = harness(); h.api.prepareLidarPort({}); const receive = h.api.createSerialReceiver();
