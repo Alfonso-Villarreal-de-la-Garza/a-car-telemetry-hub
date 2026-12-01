@@ -21,7 +21,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   const mapLocalizer = new LidarMapLocalizationClient({ clock, onUpdate: () => render() });
   const nodes = new Map(), listeners = [], urls = new Set();
   let rawPose = null, lastScanAt = null, lastScanKey = null, lastScanBoot = null;
-  let statusMessage = "Conecta USB y pulsa Escanear 60 s; después crea una referencia.";
+  let statusMessage = "Conecta la telemetría e inicia el escaneo; después crea una referencia.";
   let statusError = false, messageUntil = 0, destroyed = false, importToken = 0;
   let width = 600, height = 180, rasterKey = null, localizationMapKey = null;
   const rawScanCache = new Map();
@@ -126,7 +126,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   const confirmLabel = make("label", null, undefined, { class: "mount-confirm", for: "map-mount-confirm" });
   const confirmed = make("input", "map-mount-confirm", undefined, { type: "checkbox" });
   confirmLabel.append(confirmed, doc.createTextNode("Verifiqué este montaje para el ensayo. Cambiar valores exige volver a confirmarlo.")); setupDialog.append(confirmLabel);
-  const setupNote = make("p", "map-setup-note", "Crear requiere posición y escaneo USB recientes. La referencia nueva sustituye la que está abierta; guarda primero la anterior.");
+  const setupNote = make("p", "map-setup-note", "Crear requiere posición y escaneo recientes. La referencia nueva sustituye la que está abierta; guarda primero la anterior.");
   setupDialog.append(setupNote);
   const setupFooter = make("footer", null), setupClose = button("map-setup-close", "Cancelar"), setupStart = button("map-setup-start", "Crear mapa");
   setupStart.classList.add("primary"); setupFooter.append(setupClose, setupStart); setupDialog.append(setupFooter);
@@ -204,7 +204,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   listen(finish, "click", () => attempt(() => { importToken++; model.stop(); syncLocalizationMap(); message("Mapa fijo. El LiDAR buscará su ubicación con escaneos nuevos; guarda la referencia."); }));
   listen(compare, "click", () => attempt(() => {
     const now = clock(), snap = currentSnapshot(now);
-    if (snap.state !== "comparing" && !scanFresh(now, snap)) throw new Error("Inicia Escanear 60 s y espera una nube reciente antes de comparar.");
+    if (snap.state !== "comparing" && !scanFresh(now, snap)) throw new Error("Inicia el escaneo y espera una nube reciente antes de comparar.");
     importToken++; model.setComparing(snap.state !== "comparing", now);
     message(currentSnapshot(now).state === "comparing" ? "Comparando nubes nuevas; la referencia permanece fija." : "Comparación pausada; referencia conservada.");
   }));
@@ -514,7 +514,7 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     if (!name.value.trim()) missingSetup.push("escribe el nombre");
     if (!confirmed.checked) missingSetup.push("confirma el montaje con la casilla");
     if (!snap.poseFresh) missingSetup.push("espera una posición de ruedas reciente");
-    if (lastScanAt === null || now < lastScanAt || now - lastScanAt >= 500) missingSetup.push("inicia Escanear 60 s y espera una nube reciente");
+    if (lastScanAt === null || now < lastScanAt || now - lastScanAt >= 500) missingSetup.push("inicia el escaneo y espera una nube reciente");
     else if (rawPose && lastScanBoot !== rawPose.boot_id) missingSetup.push("espera posición y nube del mismo arranque");
     setupNote.textContent = missingSetup.length ? `Para crear: ${missingSetup.join("; ")}.` : "Todo listo. Crear sustituye el mapa abierto; guarda primero la referencia anterior.";
     draw(snap, localization, now);

@@ -38,6 +38,12 @@ perder datos frescos, deja de renovarlo: el STM32 detiene el escaneo en un máxi
 de tres segundos sin una renovación válida. Al recuperar la conexión no vuelve
 a iniciarse solo. El permiso y la supervisión de los motores son independientes.
 
+Si la última lectura acaba de vencer al pulsar START, la GUI espera como máximo
+1500 ms por otra lectura nueva y vuelve a validar identidad, reposo y estado
+del sensor antes de enviar una sola orden. RENEW puede esperar hasta 500 ms por
+identificación nueva, incluso durante conducción manual. Las esperas se cancelan
+al ocultar o desconectar la página y no amplían la vigencia de los datos.
+
 ## Paquetes y tiempos
 
 El receptor entrega líneas JSON con `bridge: "espnow-lidar"`, sesión del receptor,

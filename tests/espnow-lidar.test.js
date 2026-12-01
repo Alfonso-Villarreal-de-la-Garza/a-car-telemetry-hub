@@ -156,10 +156,35 @@ test("sensor start is ACK-bound and quiet; renewal during manual movement never 
 test("lost core freshness cancels only sensor renewal and never restarts it from later status", async () => {
   const h = controlHarness(), start = h.lidar.start(); h.ack(); await start;
   h.at(1000); await h.due();
+  assert.notEqual(h.lidar.owner, null);
+  h.at(1500); await h.due();
   assert.equal(h.lidar.owner, null); assert.deepEqual(h.writes.map(value => value.op), [14]);
   h.core(); h.lidar.acceptStatus(status({ seq: 2, time_ms: 1800, flags: 13, probe: 1, token: 123 }));
-  h.at(1500); await h.due(); assert.deepEqual(h.writes.map(value => value.op), [14]);
+  h.at(2000); await h.due(); assert.deepEqual(h.writes.map(value => value.op), [14]);
   assert.equal(h.client.heartbeatBinding, null);
+});
+
+test("START waits for a new core at exactly 600 ms and sends one sensor request", async () => {
+  const h = controlHarness(); h.at(600);
+  assert.equal(h.lidar.canStart(), true);
+  const starting = h.lidar.start();
+  assert.equal(h.writes.length, 0); assert.equal(h.lidar.owner, null);
+  await assert.rejects(h.lidar.start());
+  h.at(620); h.core(); await h.due();
+  assert.deepEqual(h.writes.map(value => value.op), [14]);
+  assert.equal(h.writes[0].telemetrySequence, h.client.context.telemetrySequence);
+  h.ack(); await starting;
+  assert.equal(h.lidar.owner.token, 123); assert.equal(h.client.heartbeatBinding, null);
+});
+
+test("RENEW recovers fresh identity within 500 ms while manual motion remains authorized", async () => {
+  const h = controlHarness(), starting = h.lidar.start(); h.ack(); await starting;
+  const owner = h.lidar.owner;
+  h.at(1000); await h.due();
+  assert.equal(h.lidar.owner, owner); assert.deepEqual(h.writes.map(value => value.op), [14]);
+  h.at(1020); h.core({ control: { state: 2, faults: 0, valid: 15 } }); await h.due();
+  assert.deepEqual(h.writes.map(value => value.op), [14, 16]);
+  assert.equal(h.lidar.owner, owner); assert.equal(h.client.heartbeatBinding, null);
 });
 
 test("sensor STOP and renewal coexist with PID readback and preserve an existing motor lease", async () => {

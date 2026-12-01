@@ -210,6 +210,8 @@ export class LiveLidarMap {
     this.poseRecord = pose; this.poseSource = source;
     this.poseHistory.add(pose, now, { ageMs, source });
     const pending = this.retryPending(now);
+    if (this.state === "empty" && this.poseFresh(now))
+      this.status = "Posición válida. Inicia el escaneo para crear un mapa.";
     return { kind: changedEpoch || changedSource ? "frame" : this.poseFresh(now) ? "fresh" : "stale", pose: { ...pose }, ...(pending ? { mapping: pending } : {}) };
   }
   create(value, { name = "Mapa LiDAR", mount } = {}, now) {

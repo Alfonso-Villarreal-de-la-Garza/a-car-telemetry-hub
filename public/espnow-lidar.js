@@ -1,6 +1,6 @@
 import { parseLidarFrame } from "./lidar.js";
 import { parsePoseFrame } from "./navigation.js";
-import { decodeRemoteWire, REMOTE_OP, remoteIdentityProblem } from "./remote-control.js";
+import { decodeRemoteWire, REMOTE_OP, REMOTE_MAX_AGE_MS, remoteIdentityProblem } from "./remote-control.js";
 
 const uint32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 const newer = (a, b) => a !== b && ((a - b) >>> 0) < 0x80000000;
@@ -110,6 +110,7 @@ export class WirelessLidarControl {
     this.client = client; this.clock = clock; this.onChange = onChange; this.token = token;
     this.setTimeout = (fn, delay) => setTimeoutImpl(fn, delay); this.clearTimeout = id => clearTimeoutImpl(id);
     this.status = null; this.statusAt = null; this.owner = null; this.timer = null;
+    this.waitTask = null;
     this.busy = false; this.hidden = false; this.notice = "";
   }
   statusFresh(now = this.clock()) {
@@ -133,10 +134,54 @@ export class WirelessLidarControl {
   }
   canStart() {
     return !this.busy && !this.owner && !this.hidden && this.statusFresh() && (this.status.flags & 1) !== 0 &&
-      (this.status.flags & 6) === 0 && this.client.problem({ disarmed: true }) === null;
+      (this.status.flags & 6) === 0 && (this.client.problem({ disarmed: true }) === null || this.canWaitForStart());
+  }
+  canWaitForStart() {
+    const context = this.client.context, now = this.clock();
+    const ageMs = context?.ageMs + now - context?.receivedAt;
+    return Number.isFinite(ageMs) && ageMs >= REMOTE_MAX_AGE_MS && ageMs <= 1500 && this.client.configurationMayWait();
+  }
+  cancelWait(message = "Espera de escaneo cancelada.") {
+    const entry = this.waitTask;
+    if (!entry) return false;
+    this.waitTask = null; this.clearTimeout(entry.timer);
+    entry.reject(new Error(message)); return true;
+  }
+  waitForFreshCore(binding, { renewing = false, owner = null } = {}) {
+    // Wait for a genuinely newer core. Never alter its age or the send guard.
+    const deadline = this.clock() + (renewing ? 500 : 1500);
+    return new Promise((resolve, reject) => {
+      const entry = { timer: null, reject };
+      const finish = error => {
+        if (this.waitTask !== entry) return;
+        this.waitTask = null; this.clearTimeout(entry.timer);
+        if (error) reject(new Error(error)); else resolve();
+      };
+      const check = () => {
+        const context = this.client.context, now = this.clock();
+        if (this.waitTask !== entry) return;
+        if (this.hidden || !context?.connected || context.source !== "espnow" ||
+            context.carSession !== binding.carSession || context.bootId !== binding.bootId ||
+            renewing && this.owner !== owner) return finish("Cambió la conexión o la sesión del escaneo.");
+        if (!Number.isFinite(now) || now >= deadline) return finish("No llegó telemetría reciente para el LiDAR; vuelve a intentarlo.");
+        if (!renewing && (!this.statusFresh(now) || !(this.status.flags & 1) || (this.status.flags & 6)))
+          return finish("Cambió el estado del LiDAR mientras se esperaba telemetría.");
+        const problem = renewing ? remoteIdentityProblem(context, now) : this.client.problem({ disarmed: true });
+        if (!problem) return finish();
+        // These checks only classify an expired core; the original record is
+        // retained, and client.request independently checks <600 ms at send.
+        const mayWait = renewing ? Number.isFinite(context.ageMs + now - context.receivedAt) &&
+          remoteIdentityProblem({ ...context, ageMs: 0, receivedAt: now }, now) === null
+          : this.client.configurationMayWait();
+        if (!mayWait) return finish(problem);
+        entry.timer = this.setTimeout(check, 20);
+      };
+      this.waitTask = entry; check();
+    });
   }
   canStop() { return !this.busy && this.statusFresh() && this.client.context?.connected === true; }
   release(notice = "") {
+    if (this.cancelWait()) this.busy = false;
     if (this.timer !== null) this.clearTimeout(this.timer);
     this.timer = null; this.owner = null;
     if (notice) this.notice = notice;
@@ -149,6 +194,13 @@ export class WirelessLidarControl {
     if (!uint32(token) || !token) throw new Error("No se pudo crear la sesión del LiDAR.");
     this.busy = true; this.notice = "Solicitando escaneo inalámbrico…"; this.onChange();
     try {
+      if (this.client.problem({ disarmed: true })) {
+        this.notice = "Esperando una lectura nueva para iniciar el LiDAR…"; this.onChange();
+        await this.waitForFreshCore(context);
+      }
+      if (this.hidden || this.client.context?.carSession !== context.carSession || this.client.context?.bootId !== context.bootId ||
+          !this.statusFresh() || !(this.status.flags & 1) || (this.status.flags & 6))
+        throw new Error("Cambió la sesión o el estado antes de iniciar el escaneo.");
       await this.client.request(REMOTE_OP.LIDAR_START, { a: token });
       if (this.hidden || this.client.context?.carSession !== context.carSession || this.client.context?.bootId !== context.bootId)
         throw new Error("Cambió la sesión antes de iniciar el escaneo.");
@@ -165,13 +217,15 @@ export class WirelessLidarControl {
   async renew() {
     const owner = this.owner, context = this.client.context;
     if (!owner) return;
-    if (this.hidden || owner.carSession !== context?.carSession || owner.bootId !== context?.bootId || remoteIdentityProblem(context, this.clock())) {
+    if (this.hidden || owner.carSession !== context?.carSession || owner.bootId !== context?.bootId || !context?.connected) {
       this.release("Escaneo sin renovación: se detendrá por su supervisión de 3 s."); return;
     }
     try {
+      if (remoteIdentityProblem(context, this.clock())) await this.waitForFreshCore(context, { renewing: true, owner });
+      if (this.owner !== owner || this.hidden) return;
       await this.client.request(REMOTE_OP.LIDAR_RENEW, { a: owner.token }, { track: false });
       if (this.owner === owner) this.schedule();
-    } catch (error) { this.release(`Escaneo sin renovación: ${error.message}`); }
+    } catch (error) { if (this.owner === owner) this.release(`Escaneo sin renovación: ${error.message}`); }
   }
   async stop() {
     this.release();
@@ -184,5 +238,6 @@ export class WirelessLidarControl {
   setHidden(hidden) {
     this.hidden = Boolean(hidden);
     if (this.hidden && this.owner) this.stop().catch(() => {});
+    else if (this.hidden && this.waitTask) this.release("Escaneo pendiente cancelado al ocultar la página.");
   }
 }
