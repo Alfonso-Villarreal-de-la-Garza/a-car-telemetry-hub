@@ -90,6 +90,17 @@ que rodeen la adquisición, huecos de hasta 250 ms, recorrido acumulado de hasta
 extrapola ni se ensanchan estos límites para ocultar pérdidas. Los testigos
 inválidos dejan mostrar puntos, pero no permiten integrar esa nube.
 
+Una P1 inválida o ausente transitoria pausa la grabación y conserva las celdas
+acumuladas. La pose deja de estar vigente y no se integra ninguna nube, incluso
+si trae testigos atómicos válidos. Solo una P1 nueva, válida y reciente de la
+misma fuente, referencia y geometría reanuda la integración. Los cambios de
+fuente, arranque, referencia o conexión siguen deteniendo la grabación.
+
+El ensayo estático del 1 de diciembre, con carrito v38 y receptor v7, guardó
+un mapa de 12 nubes por ESP-NOW, sin USB en el carrito. Pasaron las 375 pruebas
+de GUI. Esto valida el flujo de creación/guardado estático; el mapeo mientras
+se conduce con Xbox y la precisión móvil siguen pendientes de ensayo.
+
 Estos controles no equivalen a precisión física de 50 mm. Los timestamps son
 observados por el parser y no compensan cada rayo. El mapa sigue siendo una
 cuadrícula de 25 × 25 m con celdas de 10 cm, creada con encoders e IMU: no es SLAM

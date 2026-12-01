@@ -181,7 +181,7 @@ test('relative LiDAR zero never creates a trusted global location or changes whe
   } finally { h.destroy(); }
 });
 
-test('an incomplete map cannot be finalized and does not reach the localizer after P1 becomes invalid', () => {
+test('an incomplete map pauses without finalizing or reaching the localizer when P1 becomes invalid', () => {
   const h = harness();
   try {
     h.view.setPose(pose(), 0); h.view.acceptScan(scan(), 0);
@@ -191,9 +191,10 @@ test('an incomplete map cannot be finalized and does not reach the localizer aft
     h.time(200); h.view.setPose(pose(2), 200); h.view.acceptScan(scan(2), 200);
     assert.equal(h.get('map-canvas').dataset.scanCount, '1'); assert.equal(h.get('map-finish').disabled, true);
     h.time(210); h.view.setPose(pose(3, { valid: 0 }), 210);
-    assert.equal(h.get('map-canvas').dataset.state, 'ready');
+    assert.equal(h.get('map-canvas').dataset.state, 'building');
     h.time(400); assert.doesNotThrow(() => h.view.acceptScan(scan(3), 400));
     assert.equal(h.get('map-save').disabled, true); assert.equal(h.get('map-global-x').textContent, '—');
+    assert.equal(h.get('map-finish').disabled, true);
     assert.equal(h.get('map-canvas').dataset.scanCount, '1');
   } finally { h.destroy(); }
 });

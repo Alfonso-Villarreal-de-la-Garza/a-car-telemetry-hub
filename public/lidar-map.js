@@ -150,7 +150,7 @@ export class LiveLidarMap {
   constructor() {
     this.state = "empty"; this.revision = 0; this.map = null;
     this.alignmentOrigin = null; this.sessionOrigin = null; this.displayOrigin = null; this.displayOriginKind = "inicio";
-    this.poseRecord = null; this.poseAt = null; this.poseFreshUntil = null; this.poseSource = null;
+    this.poseRecord = null; this.poseAt = null; this.poseFreshUntil = null; this.poseSource = null; this.posePaused = false;
     this.retiredPoseEpochs = []; this.retiredBoots = [];
     this.lastStreams = new Map(); this.retiredStreams = []; this.activeStream = null;
     this.overlay = null; this.comparison = null; this.status = "Conecta el carrito para recibir posición y LiDAR.";
@@ -166,15 +166,20 @@ export class LiveLidarMap {
   }
   setPose(value, now, { ageMs = 0, source = "usb" } = {}) {
     const pose = validatePose(value);
+    const pauseBuilding = this.state === "building" && this.poseRecord && source === this.poseSource &&
+      finiteClock(now) && Number.isFinite(ageMs) && ageMs >= 0 && (!pose || epoch(pose) === epoch(this.poseRecord));
     if (!pose || !finiteClock(now) || !Number.isFinite(ageMs) || ageMs < 0 || !["usb", "wifi", "espnow"].includes(source)) {
       this.clearTemporal();
-      this.poseFreshUntil = null; this.stop(); this.overlay = this.comparison = null;
-      this.status = "Sin posición válida reciente; adquisición y comparación detenidas.";
+      this.poseFreshUntil = null; this.posePaused = true; if (!pauseBuilding) this.stop(); this.overlay = this.comparison = null;
+      this.status = pauseBuilding ? "Grabación en pausa; esperando posición válida de la misma referencia. El mapa se conserva."
+        : "Sin posición válida reciente; adquisición y comparación detenidas.";
       return { kind: "invalid" };
     }
     if (!pose.valid) {
       this.clearTemporal();
-      this.poseFreshUntil = null; this.stop(); this.status = "Posición del carrito no válida; mapa detenido.";
+      this.poseFreshUntil = null; this.posePaused = true; if (!pauseBuilding) this.stop();
+      this.status = pauseBuilding ? "Grabación en pausa; esperando posición válida de la misma referencia. El mapa se conserva."
+        : "Posición del carrito no válida; mapa detenido.";
       return { kind: "invalid" };
     }
     if (this.retiredPoseEpochs.includes(epoch(pose)) || this.retiredBoots.includes(pose.boot_id)) return { kind: "replay" };
@@ -208,6 +213,7 @@ export class LiveLidarMap {
       ? Math.min(this.poseFreshUntil, now + MAP_POSE_MAX_AGE_MS - ageMs)
       : repeatedSample ? null : now + MAP_POSE_MAX_AGE_MS - ageMs;
     this.poseRecord = pose; this.poseSource = source;
+    if (this.poseFresh(now)) this.posePaused = false;
     this.poseHistory.add(pose, now, { ageMs, source });
     const pending = this.retryPending(now);
     if (this.state === "empty" && this.poseFresh(now))
@@ -288,6 +294,7 @@ export class LiveLidarMap {
     const reject = reason => { this.status = reason; return { kind: "rejected", reason }; };
     if (!validScan(scan) || !finiteClock(now) || !Number.isFinite(ageMs) || ageMs < 0) return reject("Escaneo no válido.");
     if (this.state !== "building" && this.state !== "comparing") return { kind: "ignored" };
+    if (this.posePaused) return reject("Grabación en pausa; esperando posición válida de la misma referencia.");
     const timed = scan.duration_ms !== undefined, acquisitionAge = ageMs + (timed ? scan.duration_ms / 2 : 0);
     // Radio scans carry three original P1 witnesses. They belong only to this
     // acquisition and cannot replace the latest vehicle pose or its deadline.

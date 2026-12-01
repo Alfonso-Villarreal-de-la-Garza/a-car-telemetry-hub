@@ -258,6 +258,16 @@ test("atomic fresh P1 witnesses map an aged scan without refreshing the latest d
   assert.equal(h.model.snapshot(650).scanAgeMs, 220);
 });
 
+test("atomic scan witnesses cannot override an explicit invalid-pose pause", () => {
+  const h = mappingHarness(); h.model.setPose(null, 100, { source: "espnow" });
+  assert.equal(h.model.snapshot(100).state, "building");
+  assert.equal(h.model.ingestScan(h.scan, 600, h.options).kind, "rejected");
+  assert.equal(h.model.snapshot(600).map.scan_count, 0);
+  h.model.setPose(pose(30, 1700), 610, { source: "espnow" });
+  assert.equal(h.model.ingestScan(h.scan, 610, h.options).kind, "integrated");
+  assert.equal(h.model.snapshot(610).map.scan_count, 1);
+});
+
 test("historical packet witnesses never roll back a newer navigation P1", () => {
   const h = mappingHarness(pose(20, 1700, { x_mm: 200 })), latest = structuredClone(h.model.poseRecord);
   assert.equal(h.model.ingestScan(h.scan, 300, h.options).kind, "integrated");

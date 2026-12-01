@@ -113,13 +113,44 @@ test("wraparound STM timestamps are compared with signed modular differences", (
   assert.equal(model.ingestScan(scan(1, { time_ms: 24 }), 0).kind, "integrated");
 });
 
-test("null/invalid P1 immediately invalidates acquisition freshness", () => {
-  const model = setup();
-  model.setPose(null, 100);
-  assert.equal(model.snapshot(100).poseFresh, false);
-  assert.equal(model.snapshot(100).state, "ready");
-  assert.notEqual(model.ingestScan(scan(1), 100).kind, "integrated");
-  assert.throws(() => model.create(pose(), { mount }, 100), /posición nueva/);
+test("null or invalid P1 pauses a draft without renewing freshness and a new same-frame P1 resumes it", () => {
+  for (const invalid of [null, pose(2, { valid: 0 })]) {
+    const model = setup(); model.ingestScan(scan(1), 0);
+    const grid = model.snapshot(0).map.grid;
+    model.setPose(invalid, 100);
+    assert.equal(model.snapshot(100).poseFresh, false);
+    assert.equal(model.snapshot(100).state, "building");
+    assert.equal(model.snapshot(100).map.scan_count, 1);
+    assert.notEqual(model.ingestScan(scan(2), 100).kind, "integrated");
+    assert.deepEqual(model.snapshot(100).map.grid, grid);
+    assert.throws(() => model.create(pose(), { mount }, 100), /posición nueva/);
+    model.setPose(pose(), 110);
+    assert.equal(model.snapshot(110).poseFresh, false, "Repeating the old pose cannot release the pause");
+    model.setPose(pose(3), 200, { ageMs: 500 });
+    assert.notEqual(model.ingestScan(scan(3), 200).kind, "integrated", "A stale new P1 cannot resume the draft");
+    model.setPose(pose(4), 300);
+    assert.equal(model.ingestScan(scan(4), 300).kind, "integrated");
+    assert.equal(model.snapshot(300).state, "building");
+    assert.equal(model.snapshot(300).map.scan_count, 2);
+  }
+});
+
+test("a paused draft cannot bridge disconnection or source, boot, frame and geometry changes", () => {
+  for (const [next, options] of [[pose(3), { source: "wifi" }], [pose(3, { boot_id: 77 }), {}],
+    [pose(3, { frame_seq: 2 }), {}], [pose(3, { track_um: 210000 }), {}]]) {
+    const model = setup(); model.ingestScan(scan(1), 0); model.setPose(null, 100);
+    model.setPose(next, 200, options);
+    assert.equal(model.snapshot(200).state, "ready"); assert.equal(model.snapshot(200).aligned, false);
+    assert.equal(model.ingestScan(scan(3, { boot_id: next.boot_id }), 200, options).kind, "ignored");
+    assert.equal(model.snapshot(200).map.scan_count, 1);
+  }
+  const disconnected = setup(); disconnected.setPose(null, 100); disconnected.clearConnection();
+  disconnected.setPose(pose(2), 200);
+  assert.equal(disconnected.snapshot(200).state, "ready");
+  assert.equal(disconnected.snapshot(200).aligned, false);
+  assert.equal(disconnected.ingestScan(scan(2), 200).kind, "ignored");
+  const source = setup(); source.setPose(null, 100, { source: "wifi" });
+  assert.equal(source.snapshot(100).state, "ready", "An absent pose from another transport is not a transient pause");
 });
 
 test("duplicate P1, view reset and snapshots never renew freshness or five-second hold", () => {
