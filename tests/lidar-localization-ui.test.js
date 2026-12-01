@@ -181,6 +181,41 @@ test('relative LiDAR zero never creates a trusted global location or changes whe
   } finally { h.destroy(); }
 });
 
+test('an incomplete map cannot be finalized and does not reach the localizer after P1 becomes invalid', () => {
+  const h = harness();
+  try {
+    h.view.setPose(pose(), 0); h.view.acceptScan(scan(), 0);
+    h.get('map-mount-confirm').checked = true; h.get('map-mount-confirm').emit('change'); h.get('map-setup-start').click();
+    assert.equal(h.get('map-finish').disabled, true);
+    h.get('map-finish').click(); assert.equal(h.get('map-canvas').dataset.state, 'building');
+    h.time(200); h.view.setPose(pose(2), 200); h.view.acceptScan(scan(2), 200);
+    assert.equal(h.get('map-canvas').dataset.scanCount, '1'); assert.equal(h.get('map-finish').disabled, true);
+    h.time(210); h.view.setPose(pose(3, { valid: 0 }), 210);
+    assert.equal(h.get('map-canvas').dataset.state, 'ready');
+    h.time(400); assert.doesNotThrow(() => h.view.acceptScan(scan(3), 400));
+    assert.equal(h.get('map-save').disabled, true); assert.equal(h.get('map-global-x').textContent, '—');
+    assert.equal(h.get('map-canvas').dataset.scanCount, '1');
+  } finally { h.destroy(); }
+});
+
+test('IMU/P1 recovery reference accepts new L2 witnesses without reviving a pre-reset cloud', () => {
+  const h = harness();
+  try {
+    const timed = (seq, time) => ({ ...scan(seq), time_ms: time, duration_ms: 100 });
+    h.view.setPose(pose(1, { valid: 0 }), 0); h.view.acceptScan(timed(1, 200), 0);
+    assert.equal(h.get('map-setup-start').disabled, true);
+    h.time(100); h.view.setPose(pose(2, { frame_seq: 2, time_ms: 400 }), 100); h.view.acceptScan(timed(2, 400), 100);
+    h.get('map-mount-confirm').checked = true; h.get('map-mount-confirm').emit('change'); h.get('map-setup-start').click();
+    assert.equal(h.get('map-canvas').dataset.scanCount, '0');
+    h.time(200); h.view.acceptScan(timed(3, 450), 200);
+    assert.equal(h.get('map-canvas').dataset.scanCount, '0', 'Future P1 is required at the end of the turn');
+    h.time(240); h.view.setPose(pose(3, { frame_seq: 2, time_ms: 500 }), 240);
+    assert.equal(h.get('map-canvas').dataset.scanCount, '1');
+    h.time(250); h.view.setPose(pose(99, { frame_seq: 1, time_ms: 600 }), 250);
+    assert.equal(h.get('map-canvas').dataset.scanCount, '1', 'Old reference cannot restore old timing witnesses');
+  } finally { h.destroy(); }
+});
+
 test('map setup opens without live data while its final create action remains strictly gated', () => {
   const h = harness();
   try {

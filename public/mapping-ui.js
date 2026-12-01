@@ -156,9 +156,13 @@ export function mountMappingView(container, { clock = () => performance.now(), s
   // A fixed map is the global coordinate frame. Browser/wheel zero operations
   // must never translate or rotate this frame or seed the global search.
   const mapViewReference = snap => snap.map && snap.state !== "building" ? { x: 0, y: 0, heading_deg: 0 } : snap.viewReference;
+  const mapReadyForExport = snap => Boolean(snap.map && snap.map.scan_count >= 3 && snap.map.grid.data.includes(100));
   function syncLocalizationMap(now = clock()) {
     const snap = currentSnapshot(now);
-    const key = snap.map && snap.state !== "building" ? `${snap.map.id}:${snap.map.scan_count}` : null;
+    // A stopped draft may have fewer than three useful clouds (for example
+    // after an invalid P1). Preserve it for display, but never export that
+    // incomplete map into the localizer or interrupt serial consumption.
+    const key = snap.state !== "building" && mapReadyForExport(snap) ? `${snap.map.id}:${snap.map.scan_count}` : null;
     if (key === localizationMapKey) return;
     mapLocalizer.setMap(key ? model.exportMap() : null, now);
     localizationMapKey = key; rawScanCache.clear();
@@ -482,9 +486,11 @@ export function mountMappingView(container, { clock = () => performance.now(), s
     // Opening setup only reads configuration; acquisition stays gated by the
     // final action's fresh scan, fresh pose and confirmed mounting checks.
     create.disabled = false;
-    finish.disabled = snap.state !== "building";
-    save.disabled = !snap.map || snap.state === "building" || snap.map.scan_count < 3;
-    compare.disabled = snap.state !== "comparing" && (!snap.map || snap.state === "building" || !snap.aligned || !available || snap.map.scan_count < 3);
+    const exportReady = mapReadyForExport(snap);
+    finish.disabled = snap.state !== "building" || !exportReady;
+    finish.title = exportReady ? "Congelar la referencia sin detener físicamente el LiDAR" : "Espera al menos tres nubes integradas y celdas ocupadas antes de finalizar";
+    save.disabled = !exportReady || snap.state === "building";
+    compare.disabled = snap.state !== "comparing" && (!exportReady || snap.state === "building" || !snap.aligned || !available);
     compare.textContent = snap.state === "comparing" ? "Pausar comparación" : "Comparar ruedas";
     compare.setAttribute("aria-pressed", String(snap.state === "comparing"));
     reset.disabled = !snap.poseFresh;
